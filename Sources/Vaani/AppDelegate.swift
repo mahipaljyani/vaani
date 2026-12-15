@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         controller = DictationController()
         hotkeys.onComboDown = { [weak self] in self?.controller.comboDown() }
-        hotkeys.onComboUp = { [weak self] held in self?.controller.comboUp(heldFor: held) }
+        hotkeys.onComboUp = { [weak self] held, interrupted in self?.controller.comboUp(heldFor: held, interrupted: interrupted) }
         hotkeys.onComboInterrupted = { [weak self] in self?.controller.comboInterrupted() }
         hotkeys.onEscape = { [weak self] in self?.controller.escape() }
         controller.onActiveChange = { [weak self] active in self?.hotkeys.escapeArmed = active }

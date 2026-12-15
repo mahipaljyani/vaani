@@ -90,6 +90,7 @@ private struct PillSnapshot: Equatable {
     var enterOnRelease: Bool
     var succeeded: Bool
     var sentWithReturn: Bool
+    var copied: Bool
 
     init(_ m: DictationModel) {
         phase = m.phase
@@ -101,6 +102,7 @@ private struct PillSnapshot: Equatable {
         enterOnRelease = m.enterOnRelease
         succeeded = m.succeeded
         sentWithReturn = m.sentWithReturn
+        copied = m.copied
     }
 }
 
@@ -180,7 +182,7 @@ private struct PillCard: View {
         switch tone {
         case .live: return "Dictating"
         case .finishing: return "Finishing"
-        case .success: return snap.sentWithReturn ? "Sent" : "Inserted"
+        case .success: return snap.copied ? "Copied \u{00B7} press \u{2318}V" : (snap.sentWithReturn ? "Sent" : "Inserted")
         case .error: return "Couldn\u{2019}t dictate"
         }
     }

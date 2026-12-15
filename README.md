@@ -8,6 +8,10 @@ A tiny macOS menu-bar dictation app. Speak into any text box in any app.
 | **Hold** | Listens while held. Release: the text is pasted and Return is pressed (turn that off in the menu). |
 | **Esc** | Cancels. Nothing is pasted. |
 
+Ctrl+Option with another key, Shift/Cmd, a click or a scroll is treated as a shortcut: nothing is sent anywhere.
+If you switch to another app while the text is finishing, it's copied instead of pasted (press ⌘V), so it never lands,
+or presses Return, somewhere you didn't mean. A tap that's never tapped again stops by itself after 10 minutes.
+
 A floating pill at the bottom of the screen shows the live transcript, up to four lines. Lines stay put once written;
 when a fifth starts, the text scrolls up a line, like a paragraph being typed. The pill never takes focus from the app
 you're typing in.
@@ -20,7 +24,8 @@ They are kept on this Mac only (in Vaani's preferences, never in the log); **Cle
 - **Claude** (default): the same real-time speech-to-text WebSocket Claude Code's `/voice` uses
   (`wss://api.anthropic.com/api/ws/speech_to_text/voice_stream`, Deepgram Nova-3 behind it),
   signed in with your existing Claude Code login from the macOS Keychain. No separate login.
-- **On-device** (fallback): Apple's speech recognizer, offline. Used automatically when Claude can't be reached,
+- **On-device** (fallback): Apple's speech recognizer, offline, never Apple's servers (if your language's offline model
+  isn't installed, Vaani says so). Used automatically when Claude can't be reached,
   the sign-in is missing or expired, or the connection drops mid-dictation (the whole recording is replayed into it).
 
 Pick Claude only, on-device only, or auto in the menu-bar menu. With Claude only there is nothing to fall back to,

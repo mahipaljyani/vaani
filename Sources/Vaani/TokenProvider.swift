@@ -19,11 +19,14 @@ final class TokenProvider {
     private var lastRefreshStart: Date?
 
     private static let refreshMinInterval: TimeInterval = 120
+    private static let forcedRefreshMinInterval: TimeInterval = 10 * 60
     private static let refreshTimeout: TimeInterval = 60
+    private static let keychainTimeout: TimeInterval = 5
 
     private init() {}
 
-    /// Reads and parses the keychain item. Returns nil if missing or unparseable.
+    /// Reads and parses the keychain item. Returns nil if missing or unparseable, or if `security` hangs
+    /// (a keychain prompt can block it indefinitely).
     func read() -> ClaudeToken? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
@@ -32,15 +35,22 @@ final class TokenProvider {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         do {
             try p.run()
         } catch {
             Log.info("token: could not launch security: \(error.localizedDescription)")
             return nil
         }
-        // Read everything before waiting, so a full pipe can't deadlock the child.
+        // Wait for exit before reading: the output is a few KB (well under the pipe buffer), so the child
+        // can't block on a full pipe, and a keychain prompt can't hold the caller forever.
+        guard exited.wait(timeout: .now() + Self.keychainTimeout) != .timedOut else {
+            Log.info("token: keychain read timed out")
+            p.terminate()
+            return nil
+        }
         var data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
         defer { data.resetBytes(in: 0..<data.count) }
         guard p.terminationStatus == 0 else {
             Log.info("token: no Claude Code credentials in keychain (security exit \(p.terminationStatus))")
@@ -68,14 +78,17 @@ final class TokenProvider {
     }
 
     /// Runs `claude -p` once in the background so Claude Code refreshes its own token.
-    /// At most one run at a time; at most once per 120 s unless `force`.
+    /// At most one run at a time; at most once per 120 s, or per 10 min when `force`.
     func refreshInBackground(force: Bool = false) {
         lock.lock()
         if refreshRunning {
             lock.unlock()
             return
         }
-        if !force, let last = lastRefreshStart, Date().timeIntervalSince(last) < Self.refreshMinInterval {
+        // Forced runs are throttled too, just more loosely: a lasting HTTP 401/403 would otherwise start
+        // headless claude about once a minute forever.
+        let minInterval = force ? Self.forcedRefreshMinInterval : Self.refreshMinInterval
+        if let last = lastRefreshStart, Date().timeIntervalSince(last) < minInterval {
             lock.unlock()
             return
         }

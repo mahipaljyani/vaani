@@ -24,8 +24,11 @@ enum Log {
                 trim(url, keep: keepLines)
                 nextTrim = Date().addingTimeInterval(24 * 60 * 60)
             }
+            // The throwing calls: the old seekToEndOfFile()/write(_:) raise an exception on a full disk and crash the app.
             if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile(); h.write(data); try? h.close()
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: data)
+                try? h.close()
             } else {
                 try? data.write(to: url)
             }

@@ -30,16 +30,16 @@ enum TextInserter {
         pb.writeObjects([item])
         let ourChange = pb.changeCount
 
-        postKey(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+        postKey(pasteKey(), flags: .maskCommand)
         if pressEnter {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                 postKey(CGKeyCode(kVK_Return), flags: [])
             }
         }
 
-        // Give the target app time to read the paste, then restore the user's clipboard
-        // (unless something else has written to it in the meantime).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+        // Give the target app time to read the paste (a busy app can take a while; restoring too early would
+        // paste the old clipboard), then restore the user's clipboard unless something else has written to it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             guard pb.changeCount == ourChange else { return }
             pb.clearContents()
             let items: [NSPasteboardItem] = saved.map { pairs in
@@ -48,6 +48,43 @@ enum TextInserter {
                 return it
             }
             if !items.isEmpty { pb.writeObjects(items) }
+        }
+    }
+
+    /// The key that types "v" with Command in the current keyboard layout. kVK_ANSI_V is a key position: on
+    /// plain Dvorak it types Cmd+K. Layouts like "Dvorak - QWERTY Command" switch to QWERTY while Command is held,
+    /// so look it up with Command down. Cached per input source. Main thread (Text Input Sources).
+    private static var pasteKeyCache: (source: String, key: CGKeyCode)?
+
+    static func pasteKey() -> CGKeyCode {
+        let fallback = CGKeyCode(kVK_ANSI_V)
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return fallback }
+        let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
+            .map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? ""
+        if let cached = pasteKeyCache, cached.source == id { return cached.key }
+        let key = vKey(in: source) ?? fallback
+        pasteKeyCache = (id, key)
+        return key
+    }
+
+    /// The key code that produces "v" with Command held in `source`'s layout, or nil if none does.
+    static func vKey(in source: TISInputSource) -> CGKeyCode? {
+        guard let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { raw -> CGKeyCode? in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            let keyboard = UInt32(LMGetKbdType())
+            let command = UInt32((cmdKey >> 8) & 0xFF)
+            // The usual position first, then every other key.
+            for code in [kVK_ANSI_V] + Array(0..<128) {
+                var dead: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var length = 0
+                let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), command, keyboard,
+                                            OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
+                if status == noErr, length == 1, chars[0] == UniChar(UInt8(ascii: "v")) { return CGKeyCode(code) }
+            }
+            return nil
         }
     }
 

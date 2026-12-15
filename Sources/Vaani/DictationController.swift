@@ -28,6 +28,9 @@ final class DictationController {
     private var holdItem: DispatchWorkItem?
     private var finishTimeout: DispatchWorkItem?
     private var firstSpeechAt: Date?       // first mic buffer loud enough to be speech
+    private var engineRequested = false    // the press turned out to be a dictation: the engine was asked to start
+    private var retriedClaude = false      // Claude only: reconnected once and resent the recording
+    private var stopApp: pid_t?            // the app in front when you stopped; the text goes there or nowhere
     private var engineAttachedAt = Date()
 
     /// Mic RMS above this counts as speech (about -34 dBFS).
@@ -36,6 +39,8 @@ final class DictationController {
     private static let silentEngineTimeout: TimeInterval = 3.5
 
     private static let holdThreshold: TimeInterval = 0.35
+    /// A tap keeps listening until the second tap; stop by itself after this long.
+    private static let maxDuration: TimeInterval = 10 * 60
 
     // MARK: hotkey events
 
@@ -43,21 +48,27 @@ final class DictationController {
         if !active { begin() }
     }
 
-    func comboUp(heldFor: TimeInterval) {
+    /// `interrupted`: another key, Shift/Cmd, a click or a scroll came with Ctrl+Option (a shortcut).
+    func comboUp(heldFor: TimeInterval, interrupted: Bool) {
         guard active, model.phase == .listening else { return }
         switch mode {
         case .pending:
+            guard !interrupted else { return }
             if heldFor >= Self.holdThreshold {
                 mode = .hold
                 model.mode = .hold
+                confirm(session)
                 finish(pressEnter: Settings.shared.enterAfterHold)
             } else {
                 mode = .toggle
                 model.mode = .toggle
                 holdItem?.cancel()
+                confirm(session)
                 showNow()
             }
         case .toggle:
+            // A shortcut pressed while dictating isn't the second tap.
+            guard !interrupted else { return }
             finish(pressEnter: false)
         case .hold:
             break
@@ -86,6 +97,9 @@ final class DictationController {
         audioDone = false
         fellBack = false
         firstSpeechAt = nil
+        engineRequested = false
+        retriedClaude = false
+        stopApp = nil
         transcriber = nil
         model.phase = .listening
         model.mode = .pending
@@ -95,6 +109,7 @@ final class DictationController {
         model.error = nil
         model.succeeded = false
         model.sentWithReturn = false
+        model.copied = false
         model.enterOnRelease = Settings.shared.enterAfterHold
         model.engine = Settings.shared.engine == .apple ? "On-device" : "Claude"
 
@@ -120,14 +135,31 @@ final class DictationController {
         showItem = show
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: show)
 
-        // Once held past the threshold, it's push-to-talk: say so in the pill.
+        // Once held past the threshold, it's push-to-talk: say so in the pill, and start the engine.
         let hold = DispatchWorkItem { [weak self] in
             guard let self, self.session == s, self.active, self.mode == .pending else { return }
             self.model.mode = .hold
+            self.confirm(s)
         }
         holdItem = hold
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdThreshold, execute: hold)
 
+        // A tap that's never tapped again (you walked away) stops by itself.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxDuration) { [weak self] in
+            guard let self, self.session == s, self.active, self.model.phase == .listening else { return }
+            Log.info("dictation reached \(Int(Self.maxDuration / 60)) minutes; stopping")
+            self.confirm(s)
+            self.finish(pressEnter: false)
+        }
+        // The engine (and the network) waits until the press is known to be a dictation: a tap, or held past the
+        // threshold. A Ctrl+Option shortcut is cancelled before any audio leaves the Mac; what the mic heard in the
+        // meantime is buffered and replayed into the engine.
+    }
+
+    /// The press is a dictation, not a shortcut: start the engine (once).
+    private func confirm(_ s: Int) {
+        guard session == s, active, !engineRequested else { return }
+        engineRequested = true
         startEngine(s)
     }
 
@@ -136,22 +168,26 @@ final class DictationController {
         case .apple:
             startApple(s)
         case .claude, .auto:
-            // Instant start: use the connection that's already open in the background.
-            if let warm = ClaudeStandby.shared.take() {
-                startClaude(s, transcriber: warm)
-                return
-            }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let token = TokenProvider.shared.validToken()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.session == s, self.active else { return }
-                    if let token {
-                        let settings = Settings.shared
-                        self.startClaude(s, transcriber: ClaudeTranscriber(
-                            token: token.accessToken, language: settings.language, keyterms: settings.keyterms))
-                    } else {
-                        self.claudeFailed(s, "Claude sign-in isn't available (open Claude Code once)")
-                    }
+            connectClaude(s)
+        }
+    }
+
+    private func connectClaude(_ s: Int) {
+        // Instant start: use the connection that's already open in the background.
+        if let warm = ClaudeStandby.shared.take() {
+            startClaude(s, transcriber: warm)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let token = TokenProvider.shared.validToken()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.session == s, self.active else { return }
+                if let token {
+                    let settings = Settings.shared
+                    self.startClaude(s, transcriber: ClaudeTranscriber(
+                        token: token.accessToken, language: settings.language, keyterms: settings.keyterms))
+                } else {
+                    self.claudeFailed(s, "Claude sign-in isn't available (open Claude Code once)")
                 }
             }
         }
@@ -170,6 +206,7 @@ final class DictationController {
 
     private func claudeFailed(_ s: Int, _ message: String) {
         Log.info("claude failed: \(message)")
+        if retryClaude(s, message) { return }
         transcriber?.cancel()
         transcriber = nil
         if Settings.shared.engine == .auto && !fellBack {
@@ -238,6 +275,7 @@ final class DictationController {
     private func finish(pressEnter: Bool) {
         guard active, model.phase == .listening else { return }
         let s = session
+        stopApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         model.phase = .finishing
         finishRequested = pressEnter
         showItem?.cancel()
@@ -249,15 +287,32 @@ final class DictationController {
             if let t = self.transcriber { self.finishEngine(t, pressEnter: pressEnter, s) }
             // No engine yet: attach() finishes it once one is ready.
         }
+        // Longer than the transcriber's own final wait (5 s, or 15 s when Claude is the only engine).
+        armFinishTimeout(pressEnter: pressEnter, s, after: Settings.shared.engine == .claude ? 20 : 10)
+    }
+
+    private func armFinishTimeout(pressEnter: Bool, _ s: Int, after limit: TimeInterval) {
+        finishTimeout?.cancel()
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.session == s, self.active else { return }
             Log.info("finish timed out; using the text so far")
             self.complete(self.currentText, pressEnter: pressEnter, s)
         }
         finishTimeout = timeout
-        // Longer than the transcriber's own final wait (5 s, or 15 s when Claude is the only engine).
-        let limit: TimeInterval = Settings.shared.engine == .claude ? 20 : 10
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: timeout)
+    }
+
+    /// Claude only (nothing to fall back to): the connection dropped or never answered. Open a fresh one, once,
+    /// and resend everything heard so far; it finishes right away if you've already stopped.
+    private func retryClaude(_ s: Int, _ reason: String) -> Bool {
+        guard Settings.shared.engine == .claude, !retriedClaude, session == s, active else { return false }
+        retriedClaude = true
+        Log.info("claude: \(reason); reconnecting and resending the recording")
+        transcriber?.cancel()
+        transcriber = nil
+        if let pressEnter = finishRequested { armFinishTimeout(pressEnter: pressEnter, s, after: 30) }
+        connectClaude(s)
+        return true
     }
 
     private func finishEngine(_ t: Transcriber, pressEnter: Bool, _ s: Int) {
@@ -272,6 +327,7 @@ final class DictationController {
             }
             // Nothing came back at all, even after waiting: say so instead of quietly closing the pill.
             if blank, let claude = t as? ClaudeTranscriber, claude.finishedUnanswered {
+                if self.retryClaude(s, "no reply after the recording ended") { return }
                 Log.info("claude: no reply after the recording ended")
                 self.showError("Claude didn't answer in time. Check your connection and try again.")
                 return
@@ -294,15 +350,26 @@ final class DictationController {
             return
         }
         History.add(clean)
-        TextInserter.insertWhenKeysReleased(clean, pressEnter: pressEnter)
+        // You switched apps while it was finishing: never type (or press Return) somewhere else. Leave it on the
+        // clipboard instead and say so.
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let moved = stopApp != nil && front != stopApp
+        if moved {
+            Log.info("focus moved to another app while finishing; copied instead of pasting")
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(clean, forType: .string)
+        } else {
+            TextInserter.insertWhenKeysReleased(clean, pressEnter: pressEnter)
+        }
 
         // Brief success state (check mark), then hide. A new dictation in between takes over.
         model.committed = clean
         model.interim = ""
-        model.sentWithReturn = pressEnter
+        model.sentWithReturn = pressEnter && !moved
+        model.copied = moved
         model.succeeded = true
         model.phase = .idle
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (moved ? 2.2 : 0.55)) { [weak self] in
             guard let self, self.session == s, !self.active else { return }
             self.panel.dismiss()
         }

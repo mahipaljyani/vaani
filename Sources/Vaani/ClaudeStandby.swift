@@ -35,7 +35,10 @@ final class ClaudeStandby {
             self?.drop()
         }
         pathMonitor.pathUpdateHandler = { [weak self] path in
+            // Gateways too, sorted so a reordered list isn't mistaken for a change: another Wi-Fi network
+            // keeps the interface names but leaves the old connection half-dead.
             let key = "\(path.status)-" + path.availableInterfaces.map { $0.name }.joined(separator: ",")
+                + "-" + path.gateways.map { $0.debugDescription }.sorted().joined(separator: ",")
             DispatchQueue.main.async {
                 guard let self else { return }
                 defer { self.lastPathKey = key }

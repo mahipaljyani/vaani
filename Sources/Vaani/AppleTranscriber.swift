@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Apple's speech recognizer, on-device whenever the language supports it, so it works offline.
-/// Every method and callback runs on the main thread.
+/// Apple's speech recognizer, on-device only so audio never reaches Apple's servers; languages without
+/// on-device recognition are refused at start(). Every method and callback runs on the main thread.
 final class AppleTranscriber: Transcriber {
     let name = "On-device"
     var onUpdate: ((_ committed: String, _ interim: String) -> Void)?
@@ -70,6 +70,14 @@ final class AppleTranscriber: Transcriber {
         return SFSpeechRecognizer()
     }
 
+    /// The language's name in this Mac's language, e.g. "Hindi", to match how System Settings lists it.
+    private static func languageName(_ locale: Locale) -> String {
+        guard let code = locale.language.languageCode,
+              let name = Locale.current.localizedString(forLanguageCode: code.identifier)
+        else { return locale.identifier }
+        return name
+    }
+
     // MARK: - Transcriber
 
     func start() {
@@ -87,7 +95,11 @@ final class AppleTranscriber: Transcriber {
             failSoon("Apple speech recognition isn't available right now.")
             return
         }
-        Log.info("apple: start \(recognizer.locale.identifier), on-device \(recognizer.supportsOnDeviceRecognition)")
+        guard recognizer.supportsOnDeviceRecognition else {
+            failSoon("On-device speech isn't available for \(Self.languageName(recognizer.locale)). Download it in System Settings › Keyboard › Dictation, or choose Claude in the menu.")
+            return
+        }
+        Log.info("apple: start \(recognizer.locale.identifier), on-device")
         beginTask()
         let queued = early
         early.removeAll()
@@ -149,8 +161,8 @@ final class AppleTranscriber: Transcriber {
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         request.taskHint = .dictation
-        // This is the offline fallback, so stay on-device whenever the language allows it.
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        // Always required: without it Apple silently uses its servers for languages it won't run on-device.
+        request.requiresOnDeviceRecognition = true
         let terms = Settings.shared.keyterms
         if !terms.isEmpty { request.contextualStrings = terms }
         taskID += 1

@@ -11,9 +11,9 @@ import os
 final class HotkeyMonitor {
     /// Ctrl+Option went down. Delivered async on main.
     var onComboDown: (() -> Void)?
-    /// Ctrl+Option released without another key in between. Delivered async on main.
-    var onComboUp: ((_ heldFor: TimeInterval) -> Void)?
-    /// Another key or modifier joined Ctrl+Option, so it's a shortcut, not dictation. Async on main.
+    /// Ctrl+Option released. `interrupted`: something else came with it (see onComboInterrupted). Async on main.
+    var onComboUp: ((_ heldFor: TimeInterval, _ interrupted: Bool) -> Void)?
+    /// Another key, Shift/Cmd, a click or a scroll came with Ctrl+Option, so it's a shortcut. Async on main.
     var onComboInterrupted: (() -> Void)?
     /// Esc was pressed while `escapeArmed` and swallowed. Async on main.
     var onEscape: (() -> Void)?
@@ -36,7 +36,9 @@ final class HotkeyMonitor {
     /// Main thread. Returns false if the event tap can't be created (Accessibility not granted yet).
     func start() -> Bool {
         if tap != nil { return true }
-        let mask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+        // Clicks and scrolls too: Ctrl+Option+click is a shortcut in some apps, not a dictation.
+        let types: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        let mask = types.reduce(0) { $0 | (1 << $1.rawValue) }
         let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(refcon).takeUnretainedValue()
@@ -80,10 +82,9 @@ final class HotkeyMonitor {
             if comboActive {
                 if !ctrlOpt {
                     comboActive = false
-                    if !interrupted {
-                        let held = max(0, Self.time(of: event) - downAt)
-                        DispatchQueue.main.async { self.onComboUp?(held) }
-                    }
+                    let held = max(0, Self.time(of: event) - downAt)
+                    let wasInterrupted = interrupted
+                    DispatchQueue.main.async { self.onComboUp?(held, wasInterrupted) }
                 } else if extra && !interrupted {
                     interrupted = true
                     DispatchQueue.main.async { self.onComboInterrupted?() }
@@ -102,6 +103,12 @@ final class HotkeyMonitor {
                 DispatchQueue.main.async { self.onEscape?() }
                 return nil
             }
+            if comboActive && !interrupted {
+                interrupted = true
+                DispatchQueue.main.async { self.onComboInterrupted?() }
+            }
+
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel:
             if comboActive && !interrupted {
                 interrupted = true
                 DispatchQueue.main.async { self.onComboInterrupted?() }

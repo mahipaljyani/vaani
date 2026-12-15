@@ -41,4 +41,6 @@ final class DictationModel: ObservableObject {
     @Published var succeeded = false
     /// With `succeeded`: true if Return was pressed too ("Sent"), false if only pasted ("Inserted").
     @Published var sentWithReturn = false
+    /// With `succeeded`: you switched apps while it was finishing, so the text was copied, not pasted.
+    @Published var copied = false
 }
