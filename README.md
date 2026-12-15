@@ -51,8 +51,8 @@ to refresh it (a one-line headless `claude -p` call); it never edits Claude Code
 ## Download
 
 Get `Vaani.dmg` from the [latest release](https://github.com/mahipaljyani/vaani/releases/latest) (Apple silicon, macOS 14
-or later), open it and drag Vaani to Applications. If macOS says it can't check the app, the release isn't notarized yet:
-open System Settings › Privacy & Security, scroll down and click **Open Anyway**.
+or later), open it and drag Vaani to Applications.
+It's signed and notarized by Apple.
 
 ## Build and install
 
