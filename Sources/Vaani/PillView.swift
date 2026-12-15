@@ -568,6 +568,8 @@ private struct PillMotion {
     var flowAngle: Double
     /// Sheen sweep position across the transcript (0...1 = visible).
     var sheen: Double
+    /// Slow breathing for the lotus, -1...1 (0 with Reduce Motion).
+    var breath: Double = 0
 }
 
 /// Linear RMS to 0...1 through dB: -50 dB -> 0, -10 dB -> 1.
@@ -621,7 +623,8 @@ private final class PillMotionEngine {
             level: level,
             bars: pos.map { min(max($0, 0), 1) },
             flowAngle: reduceMotion ? 200 : (t * 40).truncatingRemainder(dividingBy: 360),
-            sheen: reduceMotion ? -1 : u / 0.62 // sweeps for the first 62% of each period, then rests
+            sheen: reduceMotion ? -1 : u / 0.62, // sweeps for the first 62% of each period, then rests
+            breath: reduceMotion ? 0 : sin(t * 2 * .pi / (tone == .finishing ? 3.4 : 2.6))
         )
     }
 }
@@ -700,9 +703,15 @@ private struct WaveBadge: View {
             Circle()
                 .strokeBorder(Color.white.opacity(isError ? 0.10 : 0.22), lineWidth: 0.5)
 
-            Bars(heights: motion.bars, color: isError ? PillPalette.errorTint.opacity(0.75) : Color.white.opacity(0.97))
-                .frame(width: 29, height: 26)
-                .scaleEffect(x: 1, y: isSuccess && !reduceMotion ? 0.2 : 1)
+            // The Sound Lotus: petals open with the voice, breathe when quiet, close calmly while finishing.
+            LotusMark(open: tone == .live ? min(1, L * 1.25) : 0,
+                      breath: motion.breath,
+                      listening: tone == .live || tone == .finishing,
+                      color: isError ? PillPalette.errorTint.opacity(0.75) : Color.white.opacity(0.97))
+                .frame(width: 34, height: 34)
+                .offset(y: 0.5)
+                .shadow(color: Color.white.opacity(isError ? 0 : 0.25 + 0.35 * L), radius: 2.5 + 3 * L)
+                .scaleEffect(isSuccess && !reduceMotion ? 0.55 : 1)
                 .opacity(isSuccess ? 0 : 1)
 
             CheckMark()
@@ -717,6 +726,26 @@ private struct WaveBadge: View {
         .animation(.pillTone, value: isError)
         .frame(width: size, height: size)
         .shadow(color: PillPalette.accentMid.opacity(isError ? 0 : 0.26 + 0.34 * L), radius: 10, x: 0, y: 2)
+    }
+}
+
+/// The lotus mark from BrandIcon, drawn in a Canvas so per-frame updates do no layout.
+private struct LotusMark: View {
+    let open: Double
+    let breath: Double
+    let listening: Bool
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let path = BrandIcon.lotusPath(open: open, breath: breath, listening: listening, swing: 1.6)
+            let scale = min(size.width, size.height) / 16
+            var t = CGAffineTransform(translationX: (size.width - 16 * scale) / 2, y: (size.height - 16 * scale) / 2)
+                .scaledBy(x: scale, y: scale)
+            if let scaled = path.copy(using: &t) {
+                ctx.fill(Path(scaled), with: .color(color))
+            }
+        }
     }
 }
 

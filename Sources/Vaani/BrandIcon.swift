@@ -53,26 +53,31 @@ enum BrandIcon {
         ctx.scaleBy(x: 1.3, y: 1.3)
         ctx.translateBy(x: -8, y: -8.2)
         ctx.setFillColor(NSColor.black.cgColor)
-
-        let open = CGFloat(pose.open)
-        let breath = CGFloat(pose.breath)
-        let angle: CGFloat = pose.listening ? (4 + 11 * open + 2.5 * breath) * .pi / 180 : 0
-        let lift: CGFloat = pose.listening ? 1 + 0.08 * open : 1
-        let budTip: CGFloat = pose.listening ? 2.5 - 0.3 * open - 0.12 * breath : 2.5
-        let spread: CGFloat = pose.listening ? 1 + 0.22 * open + 0.04 * breath : 1
-
-        ctx.addPath(bud(tip: budTip))
-        ctx.addPath(petal(side: 1, angle: angle, lift: lift))
-        ctx.addPath(petal(side: -1, angle: angle, lift: lift))
+        ctx.addPath(lotusPath(open: pose.open, breath: pose.breath, listening: pose.listening))
         ctx.fillPath()
+        ctx.restoreGState()
+    }
 
+    /// The whole mark (bud, two petals, ripple) as one fillable path on the 16-unit grid, y pointing down.
+    /// `open` 0...1 opens the petals with the voice; `breath` -1...1 is a slow sine; `swing` scales how far they open.
+    static func lotusPath(open: Double, breath: Double, listening: Bool, swing: CGFloat = 1) -> CGPath {
+        let open = CGFloat(min(max(open, 0), 1))
+        let breath = CGFloat(breath)
+        let angle: CGFloat = listening ? (4 + 11 * open * swing + 2.5 * breath) * .pi / 180 : 0
+        let lift: CGFloat = listening ? 1 + 0.08 * open * swing : 1
+        let budTip: CGFloat = listening ? 2.5 - 0.3 * open * swing - 0.12 * breath : 2.5
+        let spread: CGFloat = listening ? 1 + 0.22 * open * swing + 0.04 * breath : 1
+
+        let path = CGMutablePath()
+        path.addPath(bud(tip: budTip))
+        path.addPath(petal(side: 1, angle: angle, lift: lift))
+        path.addPath(petal(side: -1, angle: angle, lift: lift))
         let ripple = CGMutablePath()
         let half = 3.7 * spread
         ripple.move(to: CGPoint(x: 8 - half, y: 12.6))
         ripple.addQuadCurve(to: CGPoint(x: 8 + half, y: 12.6), control: CGPoint(x: 8, y: 14.0 + 0.5 * open))
-        ctx.addPath(ripple.copy(strokingWithWidth: 1.1, lineCap: .round, lineJoin: .round, miterLimit: 4))
-        ctx.fillPath()
-        ctx.restoreGState()
+        path.addPath(ripple.copy(strokingWithWidth: 1.1, lineCap: .round, lineJoin: .round, miterLimit: 4))
+        return path
     }
 
     private static func bud(tip: CGFloat) -> CGPath {
