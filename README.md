@@ -48,6 +48,12 @@ Caveats: the Claude endpoint is internal and undocumented, so a Claude Code upda
 Claude subscription sign-in outside Claude Code. When the sign-in is about to expire, Vaani asks Claude Code itself
 to refresh it (a one-line headless `claude -p` call); it never edits Claude Code's credentials.
 
+## Download
+
+Get `Vaani.dmg` from the [latest release](https://github.com/mahipaljyani/vaani/releases/latest) (Apple silicon, macOS 14
+or later), open it and drag Vaani to Applications. If macOS says it can't check the app, the release isn't notarized yet:
+open System Settings › Privacy & Security, scroll down and click **Open Anyway**.
+
 ## Build and install
 
 ```bash
