@@ -61,7 +61,8 @@ Live pill demo on screen (no mic, no network): `Vaani --demo`
 
 Regenerate the app icon (Sound Lotus): `swift tools/make-icon.swift`
 
-Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text).
+Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text). It keeps only the newest 200 lines, trimmed at launch
+and once a day, so it stays a few KB.
 
 Extra vocabulary for Claude: `defaults write com.vaani.dictation keyterms -array Vaani Kubernetes`
 
