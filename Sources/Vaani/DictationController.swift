@@ -9,12 +9,16 @@ import AppKit
 final class DictationController {
     let model = DictationModel()
     var isActive: Bool { active }
+    /// A dictation started or ended (main thread). Esc is swallowed only while one is active.
+    var onActiveChange: ((Bool) -> Void)?
 
     private lazy var panel = PillPanel(model: model)
     private let audio = AudioCapture()
     private var transcriber: Transcriber?
     private var buffered: [Data] = []      // whole dictation, replayed into the fallback engine
-    private var active = false
+    private var active = false {
+        didSet { if active != oldValue { onActiveChange?(active) } }
+    }
     private var mode: DictationModel.Mode = .pending
     private var session = 0                // bumps per dictation; stale callbacks compare against it
     private var finishRequested: Bool?     // pressEnter, once the user has stopped
@@ -64,11 +68,10 @@ final class DictationController {
         if active && mode == .pending { cancel() }
     }
 
-    /// Returns true when Esc was used to cancel (so it's swallowed).
-    func escape() -> Bool {
-        guard active else { return false }
+    /// Esc while dictating: cancel.
+    func escape() {
+        guard active else { return }
         cancel()
-        return true
     }
 
     // MARK: lifecycle
@@ -101,13 +104,13 @@ final class DictationController {
             self.model.level = level
             if level > Self.speechLevel, self.firstSpeechAt == nil { self.firstSpeechAt = Date() }
         }
-        do {
-            try audio.start()
-        } catch {
-            Log.info("audio start failed: \(error)")
-            showError("Microphone isn't available. Allow it in System Settings → Privacy → Microphone.")
-            return
+        audio.onFailure = { [weak self] error in
+            guard let self, self.session == s, self.active else { return }
+            Log.info("audio start failed: \(error.localizedDescription)")
+            self.showError("Microphone isn't available. Allow it in System Settings → Privacy → Microphone.")
         }
+        // Starts on the audio queue; the main thread doesn't wait for the microphone.
+        audio.start()
 
         // Show the pill after a beat, so Ctrl+Option+key shortcuts don't flash it.
         let show = DispatchWorkItem { [weak self] in

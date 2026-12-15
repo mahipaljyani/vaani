@@ -28,7 +28,9 @@ final class DictationModel: ObservableObject {
     @Published var committed = ""
     @Published var interim = ""
     /// Linear RMS of the latest mic buffer (0...1, speech is usually 0.01...0.3).
-    @Published var level: Float = 0
+    /// Mic level, updated ~20 times a second. Not @Published: the pill reads it on each frame, so level
+    /// changes don't trigger extra redraws between frames.
+    var level: Float = 0
     /// "Claude" or "On-device".
     @Published var engine = "Claude"
     /// When set, the pill shows this error instead of the transcript.

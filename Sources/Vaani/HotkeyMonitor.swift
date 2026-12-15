@@ -1,8 +1,13 @@
 import AppKit
 import Carbon.HIToolbox
+import os
 
 /// Watches for Ctrl+Option pressed on its own (no Cmd/Shift, no other key) anywhere in macOS,
-/// and lets the app swallow Esc while dictating. Needs Accessibility permission.
+/// and swallows Esc while a dictation is running. Needs Accessibility permission.
+///
+/// The event tap runs on its own thread. Every key press on the Mac passes through an active tap and waits
+/// for it, so the tap never waits on the main thread (which starts the mic and draws the pill). Tap vs hold is
+/// timed from the events' own timestamps, so a late callback can't turn a quick tap into a hold.
 final class HotkeyMonitor {
     /// Ctrl+Option went down. Delivered async on main.
     var onComboDown: (() -> Void)?
@@ -10,18 +15,25 @@ final class HotkeyMonitor {
     var onComboUp: ((_ heldFor: TimeInterval) -> Void)?
     /// Another key or modifier joined Ctrl+Option, so it's a shortcut, not dictation. Async on main.
     var onComboInterrupted: (() -> Void)?
-    /// Esc pressed. Return true to swallow it (called synchronously on main).
-    var onEscape: (() -> Bool)?
+    /// Esc was pressed while `escapeArmed` and swallowed. Async on main.
+    var onEscape: (() -> Void)?
 
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
+    /// While true, Esc is swallowed and reported through `onEscape`. Set it from any thread.
+    var escapeArmed: Bool {
+        get { armed.withLock { $0 } }
+        set { armed.withLock { $0 = newValue } }
+    }
+
+    private let armed = OSAllocatedUnfairLock(initialState: false)
+    private var tap: CFMachPort?          // set once on main, before the tap thread starts
+    // Tap thread only.
     private var comboActive = false
     private var interrupted = false
     private var downAt: TimeInterval = 0
 
     var isRunning: Bool { tap != nil }
 
-    /// Returns false if the event tap can't be created (Accessibility not granted yet).
+    /// Main thread. Returns false if the event tap can't be created (Accessibility not granted yet).
     func start() -> Bool {
         if tap != nil { return true }
         let mask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
@@ -43,13 +55,19 @@ final class HotkeyMonitor {
         }
         self.tap = tap
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        self.source = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        let thread = Thread {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            CFRunLoopRun()
+        }
+        thread.name = "Vaani hotkey"
+        thread.qualityOfService = .userInteractive
+        thread.start()
         Log.info("hotkey: listening for Ctrl+Option")
         return true
     }
 
+    /// Tap thread.
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -63,7 +81,7 @@ final class HotkeyMonitor {
                 if !ctrlOpt {
                     comboActive = false
                     if !interrupted {
-                        let held = ProcessInfo.processInfo.systemUptime - downAt
+                        let held = max(0, Self.time(of: event) - downAt)
                         DispatchQueue.main.async { self.onComboUp?(held) }
                     }
                 } else if extra && !interrupted {
@@ -73,14 +91,15 @@ final class HotkeyMonitor {
             } else if ctrlOpt && !extra {
                 comboActive = true
                 interrupted = false
-                downAt = ProcessInfo.processInfo.systemUptime
+                downAt = Self.time(of: event)
                 DispatchQueue.main.async { self.onComboDown?() }
             }
 
         case .keyDown:
             let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-            if code == kVK_Escape, onEscape?() == true {
+            if code == kVK_Escape, escapeArmed {
                 if comboActive { interrupted = true }
+                DispatchQueue.main.async { self.onEscape?() }
                 return nil
             }
             if comboActive && !interrupted {
@@ -92,5 +111,22 @@ final class HotkeyMonitor {
             break
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    /// When the event happened, in seconds of system uptime (the clock of `ProcessInfo.systemUptime`).
+    /// CGEvent timestamps are documented as nanoseconds but are mach ticks on Apple silicon, so take whichever
+    /// reading lands within a minute of now. Falls back to the current time (for example, synthetic events have 0).
+    static func time(of event: CGEvent) -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        let ts = event.timestamp
+        guard ts > 0 else { return now }
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        let fromTicks = Double(ts) * Double(timebase.numer) / Double(timebase.denom) / 1e9
+        let fromNanos = Double(ts) / 1e9
+        for candidate in [fromTicks, fromNanos] where candidate <= now + 0.01 && now - candidate < 60 {
+            return candidate
+        }
+        return now
     }
 }

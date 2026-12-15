@@ -24,6 +24,11 @@ Pick Claude only, on-device only, or auto in the menu-bar menu.
 background (refreshed every few minutes, after sleep and on network changes). Dictation then starts streaming immediately.
 Turn it off or limit it to 15 minutes after use in the menu. Audio goes out in 40 ms chunks for snappier live text.
 
+**Quick mic, free keyboard:** between dictations Vaani keeps the audio engine built but stopped, so the mic starts
+sooner while staying off (no orange dot until you press; Bluetooth inputs get a fresh engine each time). The mic
+starts and stops off the main thread, and the Ctrl+Option watcher runs on its own thread and times taps from the key
+events themselves, so your keystrokes never wait on Vaani and a quick tap is never mistaken for a hold.
+
 Caveats: the Claude endpoint is internal and undocumented, so a Claude Code update can change it. It uses your
 Claude subscription sign-in outside Claude Code. When the sign-in is about to expire, Vaani asks Claude Code itself
 to refresh it (a one-line headless `claude -p` call); it never edits Claude Code's credentials.

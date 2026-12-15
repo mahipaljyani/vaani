@@ -1,55 +1,114 @@
+import AppKit
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// Microphone capture. Taps the current input device in its native format and delivers
-/// 16 kHz mono signed 16-bit little-endian PCM in ~100 ms chunks.
-/// Call everything from the main thread; every callback runs on the main thread.
+/// 16 kHz mono signed 16-bit little-endian PCM in 40 ms chunks.
+///
+/// Call start() and stop() from the main thread; every callback runs on the main thread. The engine itself is
+/// built, started and stopped on a private queue, so the main thread (hotkey, pill, network) never waits for the
+/// microphone. Between dictations one engine is kept built but not started: the microphone stays off (no
+/// privacy dot), and a press skips the 60-100 ms it takes to create one. Only for built-in and wired inputs;
+/// Bluetooth and virtual devices get a fresh engine per dictation, as before.
 final class AudioCapture {
-    /// 16 kHz, mono, Int16 little-endian; about 100 ms (3200 bytes) per chunk. Main thread.
+    /// 16 kHz, mono, Int16 little-endian; 40 ms (1280 bytes) per chunk. Main thread.
     var onChunk: ((Data) -> Void)?
     /// Linear RMS (0...1) of the latest input buffer. Main thread.
     var onLevel: ((Float) -> Void)?
+    /// The microphone couldn't start. Main thread.
+    var onFailure: ((Error) -> Void)?
+    /// Between start() and stop(). Main thread.
     private(set) var isRunning = false
 
-    private var engine: AVAudioEngine?
-    private var configObserver: NSObjectProtocol?
-    /// The run that start() opened and stop() hasn't closed yet.
+    /// The run that start() opened and stop() hasn't closed yet. Main thread.
     private var run: Chunker?
+
+    private let queue = DispatchQueue(label: "vaani.audio", qos: .userInteractive)
+    // Owned by `queue`.
+    private var engine: AVAudioEngine?          // running, feeding `engineRun`
+    private var engineRun: Chunker?
+    private var configObserver: NSObjectProtocol?
     private var restarts = 0
+    private var spare: AVAudioEngine?           // built (input unit created), never started
+    private var spareObserver: NSObjectProtocol?
+    private var spareItem: DispatchWorkItem?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
+    private var wakeObserver: NSObjectProtocol?
 
-    init() {}
+    init() {
+        watchDevices()
+        scheduleSpare(after: 2)
+    }
 
-    deinit { tearDownEngine() }
+    deinit {
+        if let deviceListener {
+            var address = Self.defaultInputAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, deviceListener)
+        }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        for observer in [configObserver, spareObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+    }
 
-    /// Starts a fresh AVAudioEngine on the current input device. Does nothing if already running.
-    func start() throws {
+    /// Starts capturing (asynchronously). Does nothing if already running. A failure arrives through onFailure.
+    func start() {
         guard !isRunning else { return }
-        if run != nil { stop(nil) } // a run whose engine died: close it before opening another
+        if run != nil { stop(nil) }
         let newRun = Chunker()
-        try startEngine(feeding: newRun)
         run = newRun
-        restarts = 0
         isRunning = true
+        queue.async { [weak self] in
+            guard let self else { return }
+            do {
+                try self.startEngine(feeding: newRun)
+                self.restarts = 0
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.run === newRun else { return }
+                    self.run = nil
+                    self.isRunning = false
+                    newRun.close { _ in }
+                    self.onFailure?(error)
+                }
+            }
+        }
     }
 
     /// Removes the tap and stops the engine. Then, on main and after any chunks already queued to main,
     /// delivers the remaining audio through onChunk and calls `done`. Safe to call when not running.
     func stop(_ done: (() -> Void)? = nil) {
-        tearDownEngine()
         let closing = run
         run = nil
         isRunning = false
-        // The main queue is FIFO, so chunks the tap queued before this point are delivered first.
-        DispatchQueue.main.async { [weak self] in
-            closing?.close { self?.onChunk?($0) }
-            done?()
+        queue.async { [weak self] in
+            self?.tearDownEngine(keepAsSpare: true)
+            // The main queue is FIFO, so chunks the tap queued before the tap was removed are delivered first.
+            DispatchQueue.main.async { [weak self] in
+                closing?.close { self?.onChunk?($0) }
+                done?()
+            }
         }
     }
 
-    // MARK: - Engine
+    // MARK: - Engine (queue)
 
     private func startEngine(feeding run: Chunker) throws {
-        let engine = AVAudioEngine()
+        if let prepared = takeSpare() {
+            do {
+                try start(prepared, feeding: run)
+                return
+            } catch {
+                Log.info("audio: the prepared engine didn't start (\(error.localizedDescription)); building a new one")
+            }
+        }
+        try start(AVAudioEngine(), feeding: run)
+    }
+
+    private func start(_ engine: AVAudioEngine, feeding run: Chunker) throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         // Throws a clear error for a 0 Hz / 0 channel format (no usable input device).
@@ -67,14 +126,16 @@ final class AudioCapture {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
+            engine.stop()
             throw CaptureError.engineFailed(error.localizedDescription)
         }
         self.engine = engine
+        engineRun = run
         configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self, weak engine] _ in
             guard let self, let engine else { return }
-            self.configurationChanged(engine)
+            self.queue.async { self.configurationChanged(engine) }
         }
         Log.info("audio: capture started, \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
     }
@@ -82,32 +143,128 @@ final class AudioCapture {
     /// The engine stops itself when the input's sample rate or channel count changes
     /// (for example AirPods switching to their headset mic). Restart on the new format, same run.
     private func configurationChanged(_ changed: AVAudioEngine) {
-        guard isRunning, changed === engine, let run else { return }
-        tearDownEngine()
+        guard changed === engine, let run = engineRun else { return }
+        tearDownEngine(keepAsSpare: false)
         restarts += 1
         guard restarts <= 5 else {
-            isRunning = false
             Log.info("audio: input keeps changing; capture stopped")
             return
         }
         do {
-            try startEngine(feeding: run)
+            try start(AVAudioEngine(), feeding: run)
             Log.info("audio: input changed; capture restarted")
         } catch {
-            isRunning = false
             Log.info("audio: input changed and capture could not restart: \(error.localizedDescription)")
         }
     }
 
-    private func tearDownEngine() {
+    private func tearDownEngine(keepAsSpare: Bool) {
         if let observer = configObserver {
             NotificationCenter.default.removeObserver(observer)
             configObserver = nil
         }
+        engineRun = nil
         guard let engine else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         self.engine = nil
+        // A stopped engine starts again faster than a new one; keep it for the next dictation.
+        if keepAsSpare { keepSpare(engine) } else { scheduleSpare(after: 1) }
+    }
+
+    // MARK: - Spare engine (queue)
+
+    private func keepSpare(_ engine: AVAudioEngine) {
+        dropSpare()
+        guard Self.inputSuitsSpare() else { return }
+        spare = engine
+        spareObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                self.dropSpare()
+                self.scheduleSpare(after: 1)
+            }
+        }
+    }
+
+    private func takeSpare() -> AVAudioEngine? {
+        let engine = spare
+        dropSpare()
+        return engine
+    }
+
+    private func dropSpare() {
+        spareItem?.cancel()
+        spareItem = nil
+        if let observer = spareObserver {
+            NotificationCenter.default.removeObserver(observer)
+            spareObserver = nil
+        }
+        spare = nil
+    }
+
+    /// Builds a spare engine after `delay` unless one exists or a dictation is running.
+    private func scheduleSpare(after delay: TimeInterval) {
+        spareItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.spare == nil, self.engine == nil, Self.inputSuitsSpare(),
+                  AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            else { return }
+            let engine = AVAudioEngine()
+            // Creates the input unit only. The microphone stays off until start().
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { return }
+            self.keepSpare(engine)
+        }
+        spareItem = item
+        queue.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// Rebuild the spare when the default input changes or the Mac wakes.
+    private func watchDevices() {
+        var address = Self.defaultInputAddress
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.dropSpare()
+            self.scheduleSpare(after: 1)
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener) == noErr {
+            deviceListener = listener
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                self.dropSpare()
+                self.scheduleSpare(after: 2)
+            }
+        }
+    }
+
+    private static var defaultInputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+
+    /// Built-in and wired inputs only. Bluetooth (an engine bound to AirPods could hold them in headset mode),
+    /// virtual and unknown devices get a fresh engine per dictation.
+    private static func inputSuitsSpare() -> Bool {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = defaultInputAddress
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown
+        else { return false }
+        var transport = UInt32(0)
+        size = UInt32(MemoryLayout<UInt32>.size)
+        address.mSelector = kAudioDevicePropertyTransportType
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+        return [kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB,
+                kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypePCI,
+                kAudioDeviceTransportTypeFireWire].contains(transport)
     }
 
     /// Main thread.
@@ -136,7 +293,7 @@ extension AudioCapture {
         }
     }
 
-    /// Main-thread accumulator for one start()...stop() run. Emits 3200-byte chunks as they fill,
+    /// Main-thread accumulator for one start()...stop() run. Emits 1280-byte chunks as they fill,
     /// then whatever is left when closed. Ignores audio after it is closed.
     final class Chunker {
         static let chunkBytes = 1280   // 40 ms: words show up ~80 ms sooner than with 100 ms chunks

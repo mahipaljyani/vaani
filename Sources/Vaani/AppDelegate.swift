@@ -24,7 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.onComboDown = { [weak self] in self?.controller.comboDown() }
         hotkeys.onComboUp = { [weak self] held in self?.controller.comboUp(heldFor: held) }
         hotkeys.onComboInterrupted = { [weak self] in self?.controller.comboInterrupted() }
-        hotkeys.onEscape = { [weak self] in self?.controller.escape() ?? false }
+        hotkeys.onEscape = { [weak self] in self?.controller.escape() }
+        controller.onActiveChange = { [weak self] active in self?.hotkeys.escapeArmed = active }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = BrandIcon.menuBarImage()

@@ -145,12 +145,12 @@ struct PillView: View {
         let stage = presence.stage
         let active = model.phase != .idle || model.error != nil || model.succeeded
         let running = stage == .shown && active && clock == nil
-        let level = model.level
         let calm = reduceMotion
-        // One clock for everything that moves continuously.
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !running)) { context in
+        // One clock for everything that moves continuously. 30 fps is smooth for these slow, soft motions and
+        // halves the drawing. The voice level isn't published (it changes ~20 times a second); each frame reads it.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running)) { context in
             let motion = motionEngine.step(time: clock ?? context.date.timeIntervalSinceReferenceDate,
-                                           rawLevel: level, tone: tone, reduceMotion: calm)
+                                           rawLevel: model.level, tone: tone, reduceMotion: calm)
             PillCard(snap: snap, tone: tone, motion: motion, reduceMotion: calm)
         }
         .scaleEffect(calm ? 1 : Self.scale(stage), anchor: .bottom)
@@ -388,6 +388,8 @@ private struct TranscriptView: View, Equatable {
         TranscriptStyle.apply(Text(content.fitted.base), kind: content.kind)
             .contentTransition(reduceMotion ? .opacity : .interpolate)
             .animation(.pillText, value: content.fitted.base)
+            // The word morph is otherwise drawn by the CPU on every frame, and words arrive several times a second.
+            .drawingGroup()
     }
 }
 
@@ -562,8 +564,6 @@ private enum TranscriptFitter {
 private struct PillMotion {
     /// Smoothed voice level, 0...1 (drives the glow and the ring).
     var level: Double
-    /// Bar heights, 0...1.
-    var bars: [Double]
     /// Rotation of the border's colour loop, in degrees.
     var flowAngle: Double
     /// Sheen sweep position across the transcript (0...1 = visible).
@@ -587,14 +587,8 @@ private enum PillLevel {
 private final class PillMotionEngine {
     private var lastTime: Double?
     private var level = 0.0
-    private var pos = [Double](repeating: 0, count: BarField.count)
-    private var vel = [Double](repeating: 0, count: BarField.count)
     private var spin = 0.0
     private var spinRate = 0.7
-
-    /// Spring for each bar: about 2.9 Hz, damping ratio 0.75 (settles in ~0.25 s, barely overshoots).
-    private let stiffness = 330.0
-    private let damping = 27.0
 
     func step(time t: Double, rawLevel: Float, tone: PillTone, reduceMotion: Bool) -> PillMotion {
         let target = tone == .live ? PillLevel.normalized(rawLevel) : 0
@@ -613,62 +607,20 @@ private final class PillMotionEngine {
             }
             spinRate += (rateGoal - spinRate) * (1 - exp(-dt / 0.35))
             if !reduceMotion { spin = (spin + spinRate * dt).truncatingRemainder(dividingBy: 2 * .pi * 120) }
-            let goal = BarField.targets(tone: tone, level: level, time: t, wobble: !reduceMotion)
-            var remaining = dt
-            while remaining > 1e-6 {
-                let h = min(remaining, 1.0 / 240)
-                for i in 0..<BarField.count {
-                    let a = stiffness * (goal[i] - pos[i]) - damping * vel[i]
-                    vel[i] += a * h
-                    pos[i] += vel[i] * h
-                }
-                remaining -= h
-            }
         } else {
             lastTime = t
             level = target
-            pos = BarField.targets(tone: tone, level: target, time: t, wobble: !reduceMotion)
         }
 
         let sheenPeriod = 2.6
         let u = (t.truncatingRemainder(dividingBy: sheenPeriod)) / sheenPeriod
         return PillMotion(
             level: level,
-            bars: pos.map { min(max($0, 0), 1) },
             flowAngle: reduceMotion ? 200 : (t * 40).truncatingRemainder(dividingBy: 360),
             sheen: reduceMotion ? -1 : u / 0.62, // sweeps for the first 62% of each period, then rests
             breath: reduceMotion ? 0 : sin(t * 2 * .pi / (tone == .finishing ? 3.4 : 2.6)),
             spin: spin
         )
-    }
-}
-
-private enum BarField {
-    static let count = 5
-    /// Centre bars move most.
-    static let profile: [Double] = [0.56, 0.8, 1.0, 0.8, 0.56]
-
-    static func targets(tone: PillTone, level: Double, time t: Double, wobble: Bool) -> [Double] {
-        profile.indices.map { i in
-            let d = Double(i)
-            let p = profile[i]
-            switch tone {
-            case .live:
-                let fast = wobble ? 0.5 + 0.5 * sin(t * (6.3 + d * 1.27) + d * 2.1) : 0.6
-                let slow = wobble ? 0.5 + 0.5 * sin(t * (1.6 + d * 0.37) + d * 1.3) : 0.5
-                let rest = (0.18 + 0.18 * slow) * (0.6 + 0.4 * p) // a small waveform even when quiet
-                let voice = level * p * (0.72 + 0.28 * fast) // follows the mic
-                return min(rest + (1 - rest) * voice, 1)
-            case .finishing:
-                // A calm wave travelling across the bars.
-                let wave = wobble ? 0.5 + 0.5 * sin(t * 3.0 - d * 0.85) : 0.5
-                return (0.16 + 0.3 * wave) * (0.6 + 0.4 * p)
-            case .success:
-                return 0.1 * p
-            case .error:
-                return [0.08, 0.16, 0.26, 0.16, 0.08][i]
-            }
-        }
     }
 }
 
@@ -807,6 +759,8 @@ private struct LotusMark: View {
             }
             for (p, d) in frontDots { Self.dot(&ctx, p, r * (0.07 + 0.02 * d), color.opacity(0.6 + 0.4 * d)) }
         }
+        // Rasterise on the GPU: a Canvas is otherwise drawn by the CPU on every frame.
+        .drawingGroup()
     }
 
     /// A pointed leaf from `a` to `b`, bulging `width` to each side.
@@ -825,28 +779,6 @@ private struct LotusMark: View {
 
     private static func dot(_ ctx: inout GraphicsContext, _ p: CGPoint, _ radius: CGFloat, _ color: Color) {
         ctx.fill(Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)), with: .color(color))
-    }
-}
-
-/// Five rounded bars, evenly spaced and centred; drawn in a Canvas so per-frame updates do no layout.
-private struct Bars: View {
-    let heights: [Double]
-    let color: Color
-
-    var body: some View {
-        Canvas { ctx, size in
-            let barWidth: CGFloat = 3
-            let gap: CGFloat = 3.5
-            let n = CGFloat(heights.count)
-            let total = n * barWidth + (n - 1) * gap
-            var x = (size.width - total) / 2
-            for v in heights {
-                let h = barWidth + (size.height - barWidth) * CGFloat(v)
-                let rect = CGRect(x: x, y: (size.height - h) / 2, width: barWidth, height: h)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(color))
-                x += barWidth + gap
-            }
-        }
     }
 }
 
