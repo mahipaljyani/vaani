@@ -570,6 +570,8 @@ private struct PillMotion {
     var sheen: Double
     /// Slow breathing for the lotus, -1...1 (0 with Reduce Motion).
     var breath: Double = 0
+    /// Lotus rotation in radians, integrated over time so speed changes are smooth.
+    var spin: Double = 0
 }
 
 /// Linear RMS to 0...1 through dB: -50 dB -> 0, -10 dB -> 1.
@@ -587,6 +589,8 @@ private final class PillMotionEngine {
     private var level = 0.0
     private var pos = [Double](repeating: 0, count: BarField.count)
     private var vel = [Double](repeating: 0, count: BarField.count)
+    private var spin = 0.0
+    private var spinRate = 0.7
 
     /// Spring for each bar: about 2.9 Hz, damping ratio 0.75 (settles in ~0.25 s, barely overshoots).
     private let stiffness = 330.0
@@ -600,6 +604,15 @@ private final class PillMotionEngine {
             // Envelope: quick attack, slower release.
             let tau = target > level ? 0.06 : 0.22
             level += (target - level) * (1 - exp(-dt / tau))
+            // Lotus spin: one turn per ~9 s when quiet, up to ~2.7 s while speaking; slows right down when finishing.
+            let rateGoal: Double
+            switch tone {
+            case .live: rateGoal = 0.7 + 1.6 * level
+            case .finishing: rateGoal = 0.25
+            case .success, .error: rateGoal = 0
+            }
+            spinRate += (rateGoal - spinRate) * (1 - exp(-dt / 0.35))
+            if !reduceMotion { spin = (spin + spinRate * dt).truncatingRemainder(dividingBy: 2 * .pi * 120) }
             let goal = BarField.targets(tone: tone, level: level, time: t, wobble: !reduceMotion)
             var remaining = dt
             while remaining > 1e-6 {
@@ -624,7 +637,8 @@ private final class PillMotionEngine {
             bars: pos.map { min(max($0, 0), 1) },
             flowAngle: reduceMotion ? 200 : (t * 40).truncatingRemainder(dividingBy: 360),
             sheen: reduceMotion ? -1 : u / 0.62, // sweeps for the first 62% of each period, then rests
-            breath: reduceMotion ? 0 : sin(t * 2 * .pi / (tone == .finishing ? 3.4 : 2.6))
+            breath: reduceMotion ? 0 : sin(t * 2 * .pi / (tone == .finishing ? 3.4 : 2.6)),
+            spin: spin
         )
     }
 }
@@ -706,10 +720,9 @@ private struct WaveBadge: View {
             // The Sound Lotus: petals open with the voice, breathe when quiet, close calmly while finishing.
             LotusMark(open: tone == .live ? min(1, L * 1.25) : 0,
                       breath: motion.breath,
-                      listening: tone == .live || tone == .finishing,
+                      spin: motion.spin,
                       color: isError ? PillPalette.errorTint.opacity(0.75) : Color.white.opacity(0.97))
-                .frame(width: 34, height: 34)
-                .offset(y: 0.5)
+                .frame(width: 40, height: 40)
                 .shadow(color: Color.white.opacity(isError ? 0 : 0.25 + 0.35 * L), radius: 2.5 + 3 * L)
                 .scaleEffect(isSuccess && !reduceMotion ? 0.55 : 1)
                 .opacity(isSuccess ? 0 : 1)
@@ -729,23 +742,89 @@ private struct WaveBadge: View {
     }
 }
 
-/// The lotus mark from BrandIcon, drawn in a Canvas so per-frame updates do no layout.
+/// The Sound Lotus standing on a turntable, seen from the front and a little from above. The platform turns
+/// (one way, at `spin`), carrying the petals around the stem: front petals bright and full, back petals dimmer and
+/// behind the bud, thin when edge-on. Petals open outward with the voice. Drawn in a Canvas (no layout per frame).
 private struct LotusMark: View {
     let open: Double
     let breath: Double
-    let listening: Bool
+    let spin: Double
     let color: Color
+
+    private struct Petal {
+        let depth: Double          // -1 back ... 1 front
+        let path: Path
+    }
 
     var body: some View {
         Canvas { ctx, size in
-            let path = BrandIcon.lotusPath(open: open, breath: breath, listening: listening, swing: 1.6)
-            let scale = min(size.width, size.height) / 16
-            var t = CGAffineTransform(translationX: (size.width - 16 * scale) / 2, y: (size.height - 16 * scale) / 2)
-                .scaledBy(x: scale, y: scale)
-            if let scaled = path.copy(using: &t) {
-                ctx.fill(Path(scaled), with: .color(color))
+            let r = min(size.width, size.height) / 2
+            let cx = size.width / 2
+            let base = CGPoint(x: cx, y: size.height / 2 + r * 0.36)
+            let o = CGFloat(open)
+            let b = CGFloat(breath)
+            let tilt: CGFloat = 0.30                       // how much we look down on the platform
+            let ring = CGSize(width: r * 0.74, height: r * 0.74 * tilt)
+
+            // The platform: a soft ellipse, with dots riding on it so the rotation is always visible.
+            let platform = Path(ellipseIn: CGRect(x: cx - ring.width, y: base.y - ring.height,
+                                                  width: ring.width * 2, height: ring.height * 2))
+            ctx.stroke(platform, with: .color(color.opacity(0.35)), lineWidth: max(1, r * 0.06))
+            var frontDots: [(CGPoint, Double)] = []
+            for i in 0..<4 {
+                let a = spin + Double(i) * .pi / 2 + .pi / 4
+                let p = CGPoint(x: cx + ring.width * CGFloat(sin(a)), y: base.y + ring.height * CGFloat(cos(a)))
+                let d = cos(a)
+                if d < 0 { Self.dot(&ctx, p, r * 0.065, color.opacity(0.35)) } else { frontDots.append((p, d)) }
             }
+
+            // Petals around the stem.
+            let count = 6
+            let opening = 0.58 + 0.34 * Double(o) + 0.04 * Double(b)   // radians away from vertical
+            let length = r * (0.74 + 0.08 * o)
+            var petals: [Petal] = []
+            for i in 0..<count {
+                let theta = spin + Double(i) * 2 * .pi / Double(count)
+                let side = sin(opening) * sin(theta)       // left/right on screen
+                let depth = sin(opening) * cos(theta)      // toward the viewer
+                let up = cos(opening)
+                let tip = CGPoint(x: base.x + length * CGFloat(side),
+                                  y: base.y - length * CGFloat(up) + length * tilt * CGFloat(depth))
+                let facing = abs(cos(theta))               // edge-on petals look thin
+                let width = r * 0.34 * CGFloat(0.32 + 0.68 * facing)
+                petals.append(Petal(depth: cos(theta), path: Self.leaf(from: base, to: tip, width: width)))
+            }
+            petals.sort { $0.depth < $1.depth }
+
+            for p in petals where p.depth < 0 {
+                ctx.fill(p.path, with: .color(color.opacity(0.38 + 0.3 * (1 + p.depth))))
+            }
+            // The bud stands in the middle, between the back and front petals.
+            let budTip = CGPoint(x: cx, y: base.y - r * (0.92 + 0.06 * o + 0.03 * b))
+            ctx.fill(Self.leaf(from: base, to: budTip, width: r * 0.3), with: .color(color))
+            for p in petals where p.depth >= 0 {
+                ctx.fill(p.path, with: .color(color.opacity(0.72 + 0.28 * p.depth)))
+            }
+            for (p, d) in frontDots { Self.dot(&ctx, p, r * (0.07 + 0.02 * d), color.opacity(0.6 + 0.4 * d)) }
         }
+    }
+
+    /// A pointed leaf from `a` to `b`, bulging `width` to each side.
+    private static func leaf(from a: CGPoint, to b: CGPoint, width: CGFloat) -> Path {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len = max(sqrt(dx * dx + dy * dy), 0.001)
+        let nx = -dy / len * width, ny = dx / len * width
+        let mid = CGPoint(x: a.x + dx * 0.5, y: a.y + dy * 0.5)
+        var p = Path()
+        p.move(to: a)
+        p.addQuadCurve(to: b, control: CGPoint(x: mid.x + nx, y: mid.y + ny))
+        p.addQuadCurve(to: a, control: CGPoint(x: mid.x - nx, y: mid.y - ny))
+        p.closeSubpath()
+        return p
+    }
+
+    private static func dot(_ ctx: inout GraphicsContext, _ p: CGPoint, _ radius: CGFloat, _ color: Color) {
+        ctx.fill(Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)), with: .color(color))
     }
 }
 
