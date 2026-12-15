@@ -1,0 +1,46 @@
+# Vaani
+
+A tiny macOS menu-bar dictation app. Speak into any text box in any app.
+
+| Ctrl+Option | What happens |
+|---|---|
+| **Tap** | Starts listening. Tap again to stop: the text is pasted for you to review, nothing is sent. |
+| **Hold** | Listens while held. Release: the text is pasted and Return is pressed (turn that off in the menu). |
+| **Esc** | Cancels. Nothing is pasted. |
+
+A floating pill at the bottom of the screen shows the live transcript. It never takes focus from the app you're typing in.
+
+## Transcription
+
+- **Claude** (default): the same real-time speech-to-text WebSocket Claude Code's `/voice` uses
+  (`wss://api.anthropic.com/api/ws/speech_to_text/voice_stream`, Deepgram Nova-3 behind it),
+  signed in with your existing Claude Code login from the macOS Keychain. No separate login.
+- **On-device** (fallback): Apple's speech recognizer, offline. Used automatically when Claude can't be reached,
+  the sign-in is missing or expired, or the connection drops mid-dictation (the whole recording is replayed into it).
+
+Pick Claude only, on-device only, or auto in the menu-bar menu.
+
+Caveats: the Claude endpoint is internal and undocumented, so a Claude Code update can change it. It uses your
+Claude subscription sign-in outside Claude Code. When the sign-in is about to expire, Vaani asks Claude Code itself
+to refresh it (a one-line headless `claude -p` call); it never edits Claude Code's credentials.
+
+## Build and install
+
+```bash
+./build.sh install     # builds, signs, copies to ~/Applications/Vaani.app and starts it
+```
+
+First launch asks for **Microphone**, **Accessibility** (needed for the ⌃⌥ hotkey and for pasting) and
+**Speech Recognition** (for the on-device fallback).
+
+## Testing without a microphone
+
+```bash
+say -o /tmp/t.aiff "Hello from Vaani"
+~/Applications/Vaani.app/Contents/MacOS/Vaani --transcribe-file /tmp/t.aiff            # Claude
+~/Applications/Vaani.app/Contents/MacOS/Vaani --render-preview /tmp/pill.png           # pill design sheet
+```
+
+Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text).
+
+Extra vocabulary for Claude: `defaults write com.vaani.dictation keyterms -array Vaani Kubernetes`

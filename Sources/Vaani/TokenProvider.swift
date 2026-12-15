@@ -1,0 +1,154 @@
+import Foundation
+
+/// Claude Code's OAuth access token, read from its keychain item. Never log or persist `accessToken`.
+struct ClaudeToken {
+    let accessToken: String
+    let expiresAt: Date
+}
+
+/// Reads Claude Code's sign-in from the keychain. Thread-safe.
+///
+/// Vaani never refreshes the OAuth token itself and never writes the keychain. When the token is near
+/// expiry it runs headless Claude Code once, which refreshes its own token (under its own lock) as a
+/// side effect of making an API call.
+final class TokenProvider {
+    static let shared = TokenProvider()
+
+    private let lock = NSLock()
+    private var refreshRunning = false
+    private var lastRefreshStart: Date?
+
+    private static let refreshMinInterval: TimeInterval = 120
+    private static let refreshTimeout: TimeInterval = 60
+
+    private init() {}
+
+    /// Reads and parses the keychain item. Returns nil if missing or unparseable.
+    func read() -> ClaudeToken? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        p.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            Log.info("token: could not launch security: \(error.localizedDescription)")
+            return nil
+        }
+        // Read everything before waiting, so a full pipe can't deadlock the child.
+        var data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        defer { data.resetBytes(in: 0..<data.count) }
+        guard p.terminationStatus == 0 else {
+            Log.info("token: no Claude Code credentials in keychain (security exit \(p.terminationStatus))")
+            return nil
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let oauth = obj["claudeAiOauth"] as? [String: Any],
+              let token = oauth["accessToken"] as? String, !token.isEmpty,
+              let expMs = (oauth["expiresAt"] as? NSNumber)?.doubleValue
+        else {
+            Log.info("token: Claude Code credentials could not be parsed")
+            return nil
+        }
+        return ClaudeToken(accessToken: token, expiresAt: Date(timeIntervalSince1970: expMs / 1000))
+    }
+
+    /// The current token if it has more than 30 s left. Starts a background refresh when under 290 s.
+    func validToken() -> ClaudeToken? {
+        guard let t = read() else { return nil }
+        let left = t.expiresAt.timeIntervalSinceNow
+        if left < 290 { refreshInBackground() }
+        if left > 30 { return t }
+        Log.info("token: expired or about to expire (\(Int(left)) s left)")
+        return nil
+    }
+
+    /// Runs `claude -p` once in the background so Claude Code refreshes its own token.
+    /// At most one run at a time; at most once per 120 s unless `force`.
+    func refreshInBackground(force: Bool = false) {
+        lock.lock()
+        if refreshRunning {
+            lock.unlock()
+            return
+        }
+        if !force, let last = lastRefreshStart, Date().timeIntervalSince(last) < Self.refreshMinInterval {
+            lock.unlock()
+            return
+        }
+        guard let claude = Self.claudePath() else {
+            lock.unlock()
+            Log.info("token refresh: claude CLI not found")
+            return
+        }
+        refreshRunning = true
+        lastRefreshStart = Date()
+        lock.unlock()
+
+        DispatchQueue.global(qos: .utility).async {
+            self.runRefresh(claude: claude)
+            self.lock.lock()
+            self.refreshRunning = false
+            self.lock.unlock()
+        }
+    }
+
+    private static func claudePath() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private func runRefresh(claude: String) {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("vaani-refresh-\(UUID().uuidString)")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: claude)
+        p.arguments = ["-p", "Reply with OK.", "--model", "haiku", "--no-session-persistence",
+                       "--setting-sources", "local", "--strict-mcp-config", "--disable-slash-commands"]
+        p.currentDirectoryURL = dir
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = (env["PATH"].map { $0 + ":" } ?? "") + "/usr/bin:/bin:/opt/homebrew/bin"
+        // Make sure the child uses the keychain sign-in (the thing we want refreshed), not an API key or
+        // a token inherited from a parent Claude Code session.
+        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE",
+                    "CLAUDE_CODE_ENTRYPOINT"] {
+            env.removeValue(forKey: key)
+        }
+        p.environment = env
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
+        let started = Date()
+        Log.info("token refresh: starting headless claude")
+        do {
+            try p.run()
+        } catch {
+            Log.info("token refresh: launch failed: \(error.localizedDescription)")
+            return
+        }
+        if exited.wait(timeout: .now() + Self.refreshTimeout) == .timedOut {
+            Log.info("token refresh: timed out after \(Int(Self.refreshTimeout)) s, terminating")
+            p.terminate()
+            if exited.wait(timeout: .now() + 5) == .timedOut {
+                kill(p.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 5)
+            }
+        }
+        let secs = String(format: "%.1f", Date().timeIntervalSince(started))
+        if p.isRunning {
+            Log.info("token refresh: claude still running after kill (\(secs) s)")
+        } else {
+            Log.info("token refresh: claude exited with status \(p.terminationStatus) after \(secs) s")
+        }
+    }
+}
