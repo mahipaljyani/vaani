@@ -158,6 +158,8 @@ final class DictationController {
     }
 
     private func startClaude(_ s: Int, transcriber t: ClaudeTranscriber) {
+        // Claude only: nothing to fall back to, so let a slow network catch up instead of giving up.
+        t.patient = Settings.shared.engine == .claude
         wire(t, s)
         t.onFailure = { [weak self] message in
             guard let self, self.session == s else { return }
@@ -223,7 +225,9 @@ final class DictationController {
         transcriber?.feed(data)
 
         // Safety net: an open Claude connection that hears speech but never answers is dead. Switch engines.
-        if let claude = transcriber as? ClaudeTranscriber, claude.isOpen, !claude.heardText,
+        // Only when there is one to switch to: with Claude as the only engine, keep listening (the network may be slow).
+        if Settings.shared.engine == .auto,
+           let claude = transcriber as? ClaudeTranscriber, claude.isOpen, !claude.heardText,
            let spoke = firstSpeechAt,
            Date().timeIntervalSince(spoke) > Self.silentEngineTimeout,
            Date().timeIntervalSince(engineAttachedAt) > Self.silentEngineTimeout {
@@ -251,7 +255,9 @@ final class DictationController {
             self.complete(self.currentText, pressEnter: pressEnter, s)
         }
         finishTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timeout)
+        // Longer than the transcriber's own final wait (5 s, or 15 s when Claude is the only engine).
+        let limit: TimeInterval = Settings.shared.engine == .claude ? 20 : 10
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: timeout)
     }
 
     private func finishEngine(_ t: Transcriber, pressEnter: Bool, _ s: Int) {
@@ -262,6 +268,12 @@ final class DictationController {
             if blank, t is ClaudeTranscriber, self.firstSpeechAt != nil,
                Settings.shared.engine == .auto, !self.fellBack {
                 self.claudeFailed(s, "empty transcript")
+                return
+            }
+            // Nothing came back at all, even after waiting: say so instead of quietly closing the pill.
+            if blank, let claude = t as? ClaudeTranscriber, claude.finishedUnanswered {
+                Log.info("claude: no reply after the recording ended")
+                self.showError("Claude didn't answer in time. Check your connection and try again.")
                 return
             }
             self.complete(text, pressEnter: pressEnter, s)

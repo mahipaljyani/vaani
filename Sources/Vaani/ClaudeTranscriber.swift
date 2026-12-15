@@ -37,12 +37,29 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
     var isAlive: Bool { !done }
     /// Received at least one non-empty transcript.
     private(set) var heardText = false
+    /// The server sent something after CloseStream (a transcript, an endpoint or a stream end).
+    private var repliedAfterClose = false
+    /// finish() ended without the server ever answering CloseStream: a stalled network, not silence.
+    private(set) var finishedUnanswered = false
     /// When the socket opened (for recycling idle standby connections).
     private(set) var openedAt: Date?
 
     private static let keepAliveInterval: TimeInterval = 8
-    private static let noDataTimeout: TimeInterval = 1.5
-    private static let safetyTimeout: TimeInterval = 5
+
+    /// Claude is the only engine (nothing to fall back to), so a slow network gets time instead of an error:
+    /// longer waits to connect and to finish. On a normal network nothing changes: replies arrive in well under
+    /// a second, long before any of these waits matter.
+    var patient = false {
+        didSet {
+            // A standby connection that is still opening was started with the short watchdog: give it the long one.
+            if patient != oldValue, task != nil, !opened, !done { armConnectWatchdog() }
+        }
+    }
+    private var connectTimeout: TimeInterval { patient ? 20 : 6 }
+    /// After CloseStream, how long to wait for the first reply before using the text so far.
+    private var noDataTimeout: TimeInterval { patient ? 6 : 1.5 }
+    /// After finish(), the most to wait for the final text.
+    private var safetyTimeout: TimeInterval { patient ? 15 : 5 }
 
     init(token: String, language: String, keyterms: [String]) {
         self.token = token
@@ -77,9 +94,15 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
         Log.info("claude: connecting to \(url.host ?? "?")\(url.path) (language=\(language), keyterms=\(keyterms.count))")
         task.resume()
         receiveNext()
-        // If the handshake hangs (captive portal, dead network), fail fast so the app can fall back on-device.
-        connectTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: false) { [weak self] _ in
-            guard let self, !self.opened else { return }
+        armConnectWatchdog()
+    }
+
+    /// If the handshake hangs (captive portal, dead network), fail so the app can fall back on-device
+    /// (or, when Claude is the only engine, give up only after a long wait).
+    private func armConnectWatchdog() {
+        connectTimer?.invalidate()
+        connectTimer = Timer.scheduledTimer(withTimeInterval: connectTimeout, repeats: false) { [weak self] _ in
+            guard let self, !self.opened, !self.done else { return }
             self.fail("Couldn't connect to Claude's voice service (timed out)")
         }
     }
@@ -99,7 +122,7 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
         self.completion = completion
         finishStartedAt = Date()
         Log.info("claude: finish requested (open=\(opened), queued chunks=\(pending.count))")
-        safetyTimer = Timer.scheduledTimer(withTimeInterval: Self.safetyTimeout, repeats: false) { [weak self] _ in
+        safetyTimer = Timer.scheduledTimer(withTimeInterval: safetyTimeout, repeats: false) { [weak self] _ in
             self?.safetyTimerFired()
         }
         if opened { sendCloseStream() }
@@ -163,7 +186,7 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
         keepAliveTimer = nil
         Log.info("claude: sending CloseStream")
         sendText(#"{"type":"CloseStream"}"#)
-        noDataTimer = Timer.scheduledTimer(withTimeInterval: Self.noDataTimeout, repeats: false) { [weak self] _ in
+        noDataTimer = Timer.scheduledTimer(withTimeInterval: noDataTimeout, repeats: false) { [weak self] _ in
             self?.resolve("no_data_timeout")
         }
     }
@@ -188,6 +211,7 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
     }
 
     private func handle(_ message: URLSessionWebSocketTask.Message) {
+        if closeStreamSent { repliedAfterClose = true }
         let data: Data
         switch message {
         case .string(let s): data = Data(s.utf8)
@@ -316,6 +340,7 @@ final class ClaudeTranscriber: NSObject, Transcriber, URLSessionWebSocketDelegat
     }
 
     private func resolve(_ reason: String) {
+        finishedUnanswered = closeStreamSent && !repliedAfterClose
         guard !done, finishing else { return }
         done = true
         promoteInterim()

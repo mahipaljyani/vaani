@@ -18,7 +18,9 @@ A floating pill at the bottom of the screen shows the live transcript. It never 
 - **On-device** (fallback): Apple's speech recognizer, offline. Used automatically when Claude can't be reached,
   the sign-in is missing or expired, or the connection drops mid-dictation (the whole recording is replayed into it).
 
-Pick Claude only, on-device only, or auto in the menu-bar menu.
+Pick Claude only, on-device only, or auto in the menu-bar menu. With Claude only there is nothing to fall back to,
+so a slow connection (a phone hotspot in a moving car) gets time to catch up instead of failing: Vaani keeps listening
+even when no text comes back yet, and waits longer for the final text. If Claude never answers, the pill says so.
 
 **Instant start:** opening a connection to Claude takes about 1.2 s, so Vaani keeps one idle connection open in the
 background (refreshed every few minutes, after sleep and on network changes). Dictation then starts streaming immediately.
