@@ -103,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recent = NSMenuItem(title: "Recent Dictations", action: nil, keyEquivalent: "")
         recent.submenu = recentMenu()
         menu.addItem(recent)
+        menu.addItem(action("My Words\u{2026}", #selector(editWords)))
 
         menu.addItem(.separator())
         menu.addItem(label("Transcription"))
@@ -212,6 +213,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             TextInserter.insertWhenKeysReleased(text, pressEnter: false)
         }
     }
+
+    @objc private func editWords() { WordsWindow.show() }
 
     @objc private func clearRecent() { History.clear() }
 

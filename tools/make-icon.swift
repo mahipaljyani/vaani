@@ -3,7 +3,7 @@
 //
 //   swift tools/make-icon.swift
 //
-// Writes build/AppIcon.iconset (16...1024 at @1x and @2x) and Resources/AppIcon.icns (via iconutil).
+// Writes build/AppIcon.iconset (16...512 px, each size once) and Resources/AppIcon.icns (via iconutil).
 // Pure CoreGraphics, no randomness: the same script always produces the same pixels.
 //
 // The mark: a lotus bud with petals drawn as sound arcs opening from one centre point, and ripples
@@ -268,15 +268,11 @@ func png(px: Int) -> Data {
 let fm = FileManager.default
 try? fm.removeItem(at: iconset)
 try fm.createDirectory(at: iconset, withIntermediateDirectories: true)
-var rendered: [Int: Data] = [:]
-for points in [16, 32, 128, 256, 512] {
-    for scale in [1, 2] {
-        let px = points * scale
-        let data = rendered[px] ?? png(px: px)
-        rendered[px] = data
-        let name = scale == 1 ? "icon_\(points)x\(points).png" : "icon_\(points)x\(points)@2x.png"
-        try data.write(to: iconset.appendingPathComponent(name))
-    }
+// Each pixel size once: macOS picks by pixels, so the usual @1x/@2x duplicates, and a 1024 px image that a menu-bar
+// app never shows, would only make the app 1 MB bigger.
+for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32@2x", 64), ("128x128", 128), ("256x256", 256),
+                   ("256x256@2x", 512)] {
+    try png(px: px).write(to: iconset.appendingPathComponent("icon_\(name).png"))
 }
 
 let iconutil = Process()

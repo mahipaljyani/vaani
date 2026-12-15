@@ -19,6 +19,9 @@ you're typing in.
 **Recent Dictations** in the menu lists your last 25. Click one to paste it where you're typing again (no Return).
 They are kept on this Mac only (in Vaani's preferences, never in the log); **Clear Menu** erases them.
 
+**My Words** in the menu is a list of names and terms Vaani should listen for, one per line, so "Vaani" doesn't come out
+as "Vani". The list is sent to Claude with your dictation, and used by the on-device recognizer too.
+
 ## Transcription
 
 - **Claude** (default): the same real-time speech-to-text WebSocket Claude Code's `/voice` uses
@@ -54,7 +57,14 @@ to refresh it (a one-line headless `claude -p` call); it never edits Claude Code
 First launch asks for **Microphone**, **Accessibility** (needed for the ⌃⌥ hotkey and for pasting) and
 **Speech Recognition** (for the on-device fallback).
 
-## Testing without a microphone
+Vaani is built to stay tiny: the app is under 1 MB (Apple silicon, macOS 14 or later), with no dependencies.
+
+`./build.sh release` makes a notarized `build/Vaani.dmg` to share. It needs a Developer ID certificate and, once,
+`xcrun notarytool store-credentials vaani`.
+
+## Testing
+
+`swift test` covers the four-line transcript, My Words, Recent Dictations and log trimming. Without a microphone:
 
 ```bash
 say -o /tmp/t.aiff "Hello from Vaani"
@@ -68,8 +78,6 @@ Regenerate the app icon (Sound Lotus): `swift tools/make-icon.swift`
 
 Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text). It keeps only the newest 200 lines, trimmed at launch
 and once a day, so it stays a few KB.
-
-Extra vocabulary for Claude: `defaults write com.vaani.dictation keyterms -array Vaani Kubernetes`
 
 ## License
 

@@ -358,14 +358,14 @@ private struct TranscriptContent: Equatable {
 
 /// One line of the transcript, exactly as measured. `id` is the line's number in the whole dictation, so when
 /// the text scrolls up a line the rows that stay keep their identity and slide, instead of being re-wrapped.
-private struct TranscriptRow: Equatable, Identifiable {
+struct TranscriptRow: Equatable, Identifiable {
     let id: Int
     let text: AttributedString
     /// The same line with only the still-changing words visible, for the sheen. Nil when the line is settled.
     let sheen: AttributedString?
 }
 
-private struct FittedText: Equatable {
+struct FittedText: Equatable {
     /// At most four lines, oldest first.
     var rows: [TranscriptRow]
     /// Earlier lines have scrolled off the top.
@@ -485,7 +485,7 @@ private struct SheenBand: View {
 /// Splits the transcript into the lines it shows: at most four, newest at the bottom. Older lines scroll off
 /// the top a whole line at a time, so lines already on screen never re-wrap while you talk.
 @MainActor
-private enum TranscriptFitter {
+enum TranscriptFitter {
     static let maxLines = 4
     static let font = NSFont.systemFont(ofSize: PillMetrics.transcriptFontSize, weight: .medium)
     static let errorFont = NSFont.systemFont(ofSize: 15, weight: .medium)

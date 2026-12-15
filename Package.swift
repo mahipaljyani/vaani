@@ -5,6 +5,7 @@ let package = Package(
     name: "Vaani",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Vaani", path: "Sources/Vaani")
+        .executableTarget(name: "Vaani", path: "Sources/Vaani"),
+        .testTarget(name: "VaaniTests", dependencies: ["Vaani"], path: "Tests/VaaniTests"),
     ]
 )

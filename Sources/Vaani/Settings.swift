@@ -42,6 +42,19 @@ final class Settings {
     }
     /// Language code sent to Claude ("en") and mapped to a locale for Apple ("en" -> "en-US").
     var language: String { d.string(forKey: "language") ?? "en" }
-    /// Extra words to bias Claude's recognizer: `defaults write com.vaani.dictation keyterms -array Foo Bar`
-    var keyterms: [String] { d.stringArray(forKey: "keyterms") ?? [] }
+    /// Names and terms to listen for (menu: My Words). Sent to Claude when connecting, and given to Apple's recognizer.
+    var keyterms: [String] {
+        get { d.stringArray(forKey: "keyterms") ?? [] }
+        set { d.set(newValue, forKey: "keyterms") }
+    }
+
+    /// Words typed one per line (or separated by commas): trimmed, no repeats, at most 100 short ones,
+    /// because they all travel in the connection's URL.
+    static func words(from text: String) -> [String] {
+        var seen = Set<String>()
+        let words = text.split { $0.isNewline || $0 == "," }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0.count <= 50 && seen.insert($0.lowercased()).inserted }
+        return Array(words.prefix(100))
+    }
 }

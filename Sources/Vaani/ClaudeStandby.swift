@@ -113,6 +113,9 @@ final class ClaudeStandby {
         if wanted { warm() } else { drop() }
     }
 
+    /// My Words changed: they're sent when connecting, so the idle connection has to be replaced.
+    func wordsChanged() { recycle(after: 0) }
+
     private func drop() {
         retryItem?.cancel()
         standby?.cancel()
