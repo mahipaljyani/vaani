@@ -20,6 +20,10 @@ A floating pill at the bottom of the screen shows the live transcript. It never 
 
 Pick Claude only, on-device only, or auto in the menu-bar menu.
 
+**Instant start:** opening a connection to Claude takes about 1.2 s, so Vaani keeps one idle connection open in the
+background (refreshed every few minutes, after sleep and on network changes). Dictation then starts streaming immediately.
+Turn it off or limit it to 15 minutes after use in the menu. Audio goes out in 40 ms chunks for snappier live text.
+
 Caveats: the Claude endpoint is internal and undocumented, so a Claude Code update can change it. It uses your
 Claude subscription sign-in outside Claude Code. When the sign-in is about to expire, Vaani asks Claude Code itself
 to refresh it (a one-line headless `claude -p` call); it never edits Claude Code's credentials.
@@ -40,6 +44,10 @@ say -o /tmp/t.aiff "Hello from Vaani"
 ~/Applications/Vaani.app/Contents/MacOS/Vaani --transcribe-file /tmp/t.aiff            # Claude
 ~/Applications/Vaani.app/Contents/MacOS/Vaani --render-preview /tmp/pill.png           # pill design sheet
 ```
+
+Live pill demo on screen (no mic, no network): `Vaani --demo`
+
+Regenerate the app icon (Sound Lotus): `swift tools/make-icon.swift`
 
 Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text).
 

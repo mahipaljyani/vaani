@@ -40,12 +40,12 @@ enum PillMetrics {
 }
 
 enum PillPalette {
-    // "Lagoon": seafoam to azure light on ink-blue glass.
-    static let accentA = Color(red: 0.27, green: 0.85, blue: 0.72)
-    static let accentMid = Color(red: 0.22, green: 0.70, blue: 0.93)
-    static let accentB = Color(red: 0.33, green: 0.50, blue: 0.98)
-    static let bodyTop = Color(red: 0.062, green: 0.078, blue: 0.102)
-    static let bodyBottom = Color(red: 0.034, green: 0.043, blue: 0.060)
+    // "Lotus": rose to orchid light on plum-ink glass (matches the Sound Lotus app icon).
+    static let accentA = Color(red: 1.00, green: 0.47, blue: 0.67)
+    static let accentMid = Color(red: 0.91, green: 0.45, blue: 0.86)
+    static let accentB = Color(red: 0.69, green: 0.47, blue: 1.00)
+    static let bodyTop = Color(red: 0.084, green: 0.064, blue: 0.106)
+    static let bodyBottom = Color(red: 0.045, green: 0.034, blue: 0.060)
     /// The border's colour loop: A -> mid -> B -> back.
     static let flow: [Color] = [accentA, accentMid, accentB, accentMid, accentA]
     static let title = Color(white: 0.80)
@@ -53,10 +53,11 @@ enum PillPalette {
     static let committed = Color(white: 0.97)
     static let interim = Color(white: 0.54)
     static let placeholder = Color(white: 0.42)
-    static let errorTint = Color(red: 1.00, green: 0.54, blue: 0.54)
-    static let errorText = Color(red: 0.95, green: 0.87, blue: 0.87)
-    static let errorDisc = [Color(red: 0.30, green: 0.21, blue: 0.23), Color(red: 0.19, green: 0.16, blue: 0.18)]
-    static let errorEdge = [Color(red: 0.80, green: 0.40, blue: 0.44), Color(red: 0.42, green: 0.32, blue: 0.38)]
+    // Errors stay a warm vermilion so they never read as the rose accent.
+    static let errorTint = Color(red: 1.00, green: 0.48, blue: 0.30)
+    static let errorText = Color(red: 0.97, green: 0.88, blue: 0.84)
+    static let errorDisc = [Color(red: 0.33, green: 0.19, blue: 0.14), Color(red: 0.20, green: 0.13, blue: 0.11)]
+    static let errorEdge = [Color(red: 0.93, green: 0.42, blue: 0.27), Color(red: 0.48, green: 0.28, blue: 0.21)]
 }
 
 // MARK: - Presentation state (driven by PillPanel)
@@ -828,8 +829,10 @@ private struct PillBackground: View {
                     .transition(.opacity)
             }
             // Real frosted glass: blur whatever is behind the window, so text behind never bleeds through.
-            BehindWindowBlur()
-                .clipShape(shape)
+            if !PillRenderMode.preview {
+                BehindWindowBlur()
+                    .clipShape(shape)
+            }
             // Body: very dark glass over the blur.
             shape.fill(LinearGradient(colors: [PillPalette.bodyTop, PillPalette.bodyBottom],
                                       startPoint: .top, endPoint: .bottom))
@@ -905,4 +908,9 @@ private struct BehindWindowBlur: NSViewRepresentable {
         return v
     }
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Set by PreviewRenderer: ImageRenderer can't draw NSVisualEffectView, so previews skip the blur.
+enum PillRenderMode {
+    static var preview = false
 }

@@ -12,6 +12,7 @@ enum PreviewRenderer {
     }
 
     @MainActor static func render(to path: String) {
+        PillRenderMode.preview = true
         let samples = makeSamples()
         let sheet = VStack(alignment: .leading, spacing: 0) {
             ForEach(samples.indices, id: \.self) { i in

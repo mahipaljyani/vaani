@@ -1,12 +1,16 @@
 import AppKit
 import AVFoundation
 import ServiceManagement
+import Combine
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let hotkeys = HotkeyMonitor()
     private var controller: DictationController!
     private var trustTimer: Timer?
+    private var iconTimer: Timer?
+    private var phaseWatch: AnyCancellable?
+    private let iconStart = Date()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier,
@@ -23,7 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.onEscape = { [weak self] in self?.controller.escape() ?? false }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Vaani")
+        statusItem.button?.image = BrandIcon.menuBarImage()
+        statusItem.button?.setAccessibilityLabel("Vaani")
+        // While dictating, the lotus petals open and pulse with your voice.
+        phaseWatch = controller.model.$phase.removeDuplicates().sink { [weak self] phase in
+            DispatchQueue.main.async { self?.setIconAnimating(phase != .idle) }
+        }
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -35,6 +44,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startHotkeys(prompt: true)
         ClaudeStandby.shared.start()
         Log.info("Vaani started")
+    }
+
+    private func setIconAnimating(_ on: Bool) {
+        if on {
+            guard iconTimer == nil else { return }
+            iconTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let t = Date().timeIntervalSince(self.iconStart)
+                self.statusItem.button?.image = BrandIcon.menuBarImage(phase: t, level: self.controller.model.level)
+            }
+        } else {
+            iconTimer?.invalidate()
+            iconTimer = nil
+            statusItem.button?.image = BrandIcon.menuBarImage()
+        }
     }
 
     // MARK: Accessibility + hotkey
