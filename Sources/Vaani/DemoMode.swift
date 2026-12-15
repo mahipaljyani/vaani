@@ -9,7 +9,9 @@ enum DemoMode {
         let model = DictationModel()
         let panel = PillPanel(model: model)
 
-        let words = "Hey, can you go ahead and check the build logs for the Vaani project and tell me what failed?"
+        let words = ("Hey, can you go ahead and check the build logs for the Vaani project and tell me what failed? "
+            + "If it's the signing step again, rerun it with the release identity, push the fix, and let the team know "
+            + "in the channel once the new build is installed. Also remind me tomorrow morning to update the README.")
             .split(separator: " ").map(String.init)
         var shown = 0
         let start = Date()

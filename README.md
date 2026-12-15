@@ -8,7 +8,12 @@ A tiny macOS menu-bar dictation app. Speak into any text box in any app.
 | **Hold** | Listens while held. Release: the text is pasted and Return is pressed (turn that off in the menu). |
 | **Esc** | Cancels. Nothing is pasted. |
 
-A floating pill at the bottom of the screen shows the live transcript. It never takes focus from the app you're typing in.
+A floating pill at the bottom of the screen shows the live transcript, up to four lines. Lines stay put once written;
+when a fifth starts, the text scrolls up a line, like a paragraph being typed. The pill never takes focus from the app
+you're typing in.
+
+**Recent Dictations** in the menu lists your last 25. Click one to paste it where you're typing again (no Return).
+They are kept on this Mac only (in Vaani's preferences, never in the log); **Clear Menu** erases them.
 
 ## Transcription
 

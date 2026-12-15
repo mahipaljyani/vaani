@@ -12,7 +12,7 @@ extension Animation {
     static let pillSwap = Animation.easeInOut(duration: 0.2)
     /// Words arriving, grey interim settling to white.
     static let pillText = Animation.easeOut(duration: 0.18)
-    /// The pill growing from one line to two (iOS sheet "move" curve).
+    /// The pill growing a line, and the transcript scrolling up one (iOS sheet "move" curve).
     static let pillResize = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.25)
     /// Tone changes: error tint, finishing and success glow.
     static let pillTone = Animation.easeInOut(duration: 0.2)
@@ -25,7 +25,7 @@ extension Animation {
 enum PillMetrics {
     static let pillWidth: CGFloat = 560
     /// The transparent panel is larger than the pill so the glow has room.
-    static let panelSize = CGSize(width: 640, height: 170)
+    static let panelSize = CGSize(width: 640, height: 214)
     /// Distance from the bottom of the panel to the bottom of the pill (room for the glow).
     static let bottomInset: CGFloat = 34
     static let badgeSize: CGFloat = 50
@@ -351,16 +351,31 @@ private struct TranscriptContent: Equatable {
     }
 
     /// Changes when the pill's height may change.
-    var layoutKey: String { "\(kind)-\(fitted.lines)" }
+    var layoutKey: String { "\(kind)-\(fitted.rows.count)" }
+}
+
+/// One line of the transcript, exactly as measured. `id` is the line's number in the whole dictation, so when
+/// the text scrolls up a line the rows that stay keep their identity and slide, instead of being re-wrapped.
+private struct TranscriptRow: Equatable, Identifiable {
+    let id: Int
+    let text: AttributedString
+    /// The same line with only the still-changing words visible, for the sheen. Nil when the line is settled.
+    let sheen: AttributedString?
+}
+
+private struct FittedText: Equatable {
+    /// At most four lines, oldest first.
+    var rows: [TranscriptRow]
+    /// Earlier lines have scrolled off the top.
+    var clipped: Bool
 }
 
 private enum TranscriptStyle {
-    static func apply(_ text: Text, kind: TranscriptContent.Kind) -> some View {
-        text
-            .font(.system(size: kind == .error ? 15 : PillMetrics.transcriptFontSize, weight: .medium))
-            .lineLimit(2)
-            .truncationMode(kind == .error ? .tail : .head)
+    static func font(_ kind: TranscriptContent.Kind) -> Font {
+        .system(size: kind == .error ? 15 : PillMetrics.transcriptFontSize, weight: .medium)
     }
+    /// About one line's height: how far a row slides when the text scrolls.
+    static let lineStep: CGFloat = 21
 }
 
 private struct TranscriptView: View, Equatable {
@@ -369,27 +384,66 @@ private struct TranscriptView: View, Equatable {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            switch content.kind {
-            case .error:
-                TranscriptStyle.apply(Text(content.fitted.base), kind: .error)
-                    .transition(.opacity)
-            case .text:
-                words.transition(.opacity)
-            case .placeholder:
-                words.transition(.opacity)
-            }
+            TranscriptRows(rows: content.fitted.rows, kind: content.kind, reduceMotion: reduceMotion)
+                .id(content.kind)
+                .transition(.opacity)
         }
         .animation(.pillSwap, value: content.kind)
-        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .mask(TopFade(active: content.fitted.clipped))
+    }
+}
+
+/// The lines, one Text each, so SwiftUI never re-wraps them. New words only ever change the last line; when it
+/// fills, everything slides up one line (the top line leaves upward, the new one rises in).
+private struct TranscriptRows: View {
+    let rows: [TranscriptRow]
+    let kind: TranscriptContent.Kind
+    let reduceMotion: Bool
+    /// Draw only the still-changing words (for the sheen), keeping every line's place.
+    var sheenOnly = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                line(row)
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: TranscriptStyle.lineStep)),
+                        removal: .opacity.combined(with: .offset(y: -TranscriptStyle.lineStep))))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .animation(reduceMotion ? nil : .pillResize, value: rows.map(\.id))
     }
 
-    private var words: some View {
-        TranscriptStyle.apply(Text(content.fitted.base), kind: content.kind)
-            .contentTransition(reduceMotion ? .opacity : .interpolate)
-            .animation(.pillText, value: content.fitted.base)
-            // The word morph is otherwise drawn by the CPU on every frame, and words arrive several times a second.
-            .drawingGroup()
+    @ViewBuilder private func line(_ row: TranscriptRow) -> some View {
+        if sheenOnly {
+            Text(row.sheen ?? row.text)
+                .font(TranscriptStyle.font(kind))
+                .lineLimit(1)
+                .fixedSize()
+                .opacity(row.sheen == nil ? 0 : 1)
+        } else {
+            Text(row.text)
+                .font(TranscriptStyle.font(kind))
+                .lineLimit(1)
+                .fixedSize()
+                .contentTransition(reduceMotion ? .opacity : .interpolate)
+                .animation(.pillText, value: row.text)
+                // The word morph is otherwise drawn by the CPU on every frame, and words arrive several times a second.
+                .drawingGroup()
+        }
+    }
+}
+
+/// Once earlier lines have scrolled away, the top line fades a little so the text reads as continuing.
+private struct TopFade: View {
+    let active: Bool
+
+    var body: some View {
+        LinearGradient(stops: [.init(color: .black.opacity(active ? 0.3 : 1), location: 0),
+                               .init(color: .black, location: active ? 0.22 : 0.001)],
+                       startPoint: .top, endPoint: .bottom)
     }
 }
 
@@ -400,10 +454,12 @@ private struct SheenOverlay: View {
     let reduceMotion: Bool
 
     var body: some View {
-        if content.kind != .error, let sheenText = content.fitted.sheen, !reduceMotion, position > -0.2, position < 1.2 {
-            TranscriptStyle.apply(Text(sheenText), kind: content.kind)
+        if content.kind != .error, !reduceMotion, position > -0.2, position < 1.2,
+           content.fitted.rows.contains(where: { $0.sheen != nil }) {
+            TranscriptRows(rows: content.fitted.rows, kind: content.kind, reduceMotion: reduceMotion, sheenOnly: true)
                 .opacity(0.5)
                 .mask(alignment: .leading) { SheenBand(position: position) }
+                .mask(TopFade(active: content.fitted.clipped))
                 .allowsHitTesting(false)
         }
     }
@@ -424,20 +480,15 @@ private struct SheenBand: View {
     }
 }
 
-private struct FittedText: Equatable {
-    var base: AttributedString
-    /// The same text with only the still-changing words visible, for the sheen.
-    var sheen: AttributedString?
-    var lines: Int
-}
-
-/// Keeps the transcript to two lines by dropping whole words from the front, so the latest words stay visible.
+/// Splits the transcript into the lines it shows: at most four, newest at the bottom. Older lines scroll off
+/// the top a whole line at a time, so lines already on screen never re-wrap while you talk.
 @MainActor
 private enum TranscriptFitter {
-    static let maxLines = 2
+    static let maxLines = 4
     static let font = NSFont.systemFont(ofSize: PillMetrics.transcriptFontSize, weight: .medium)
-    /// A little narrower than the real column, so SwiftUI never wraps onto a third line.
-    static let measureWidth = PillMetrics.textWidth - 8
+    static let errorFont = NSFont.systemFont(ofSize: 15, weight: .medium)
+    /// A little narrower than the column, so every measured line also fits on one line when SwiftUI draws it.
+    static let measureWidth = PillMetrics.textWidth - 4
 
     private static let storage = NSTextStorage()
     private static let layout: NSLayoutManager = {
@@ -448,19 +499,36 @@ private enum TranscriptFitter {
         storage.addLayoutManager(lm)
         return lm
     }()
+    /// Plain greedy wrapping: no "push out" strategy, which could re-break an earlier line when a word is added.
+    private static let paragraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byWordWrapping
+        p.lineBreakStrategy = []
+        return p
+    }()
 
     private static var cacheKey: [String] = []
     private static var cacheValue: FittedText?
+    /// Layout starts at the first visible line (a UTF-16 offset), so long dictations stay cheap. Laying out from a
+    /// line start gives the same breaks after it. If the text before it changes (a new dictation), start over.
+    private static var anchor = 0
+    private static var anchorPrefix = ""
+    private static var linesBeforeAnchor = 0
 
     static func placeholder(_ s: String) -> FittedText {
-        FittedText(base: colored(s, PillPalette.placeholder), sheen: colored(s, Color(white: 0.9)), lines: 1)
+        FittedText(rows: [TranscriptRow(id: 0, text: colored(s, PillPalette.placeholder),
+                                        sheen: colored(s, Color(white: 0.9)))], clipped: false)
     }
 
     static func error(_ s: String) -> FittedText {
-        FittedText(base: colored(s, PillPalette.errorText), sheen: nil, lines: min(lineCount(s), maxLines))
+        let ns = s as NSString
+        let rows = lineRanges(s, font: errorFont).prefix(maxLines).enumerated().map { k, r in
+            TranscriptRow(id: k, text: colored(ns.substring(with: r), PillPalette.errorText), sheen: nil)
+        }
+        return FittedText(rows: rows, clipped: false)
     }
 
-    /// Committed text in white, interim in grey, with a leading "…" when words were dropped. Nil when there's no text.
+    /// Committed text in white, interim in grey. Nil when there's no text yet.
     static func fit(committed: String, interim: String, settled: Bool) -> FittedText? {
         let key = [committed, interim, settled ? "1" : "0"]
         if key == cacheKey { return cacheValue }
@@ -482,26 +550,70 @@ private enum TranscriptFitter {
         if c.isEmpty && i.trimmingCharacters(in: .whitespaces).isEmpty { return nil }
         if settled { c += i; i = "" }
 
-        let chars = Array(c + i)
-        let start = visibleStart(chars)
-        let split = c.count
-        let tailStart = max(start, split)
-        let shownCommitted = start < split ? String(chars[start..<split]) : ""
-        let shownInterim = tailStart < chars.count ? String(chars[tailStart...]) : ""
-        let dots = start > 0 ? "\u{2026}" : ""
+        let full = (c + i) as NSString
+        let split = (c as NSString).length
+        // NSString's hasPrefix compares UTF-16 exactly, like the anchor offset.
+        if anchor > full.length || !full.hasPrefix(anchorPrefix) { resetAnchor() }
+        var lines = lineRanges(from: anchor, in: full)
+        if lines.count < maxLines, anchor > 0 {
+            // The newest words got shorter (an interim revision): refill from the top rather than shrink the pill.
+            resetAnchor()
+            lines = lineRanges(from: 0, in: full)
+        }
+        guard !lines.isEmpty else { return nil }
+        let firstVisible = max(0, lines.count - maxLines)
+        let firstID = linesBeforeAnchor + firstVisible
+        if firstVisible > 0 {
+            anchor = lines[firstVisible].location
+            anchorPrefix = full.substring(to: anchor)
+            linesBeforeAnchor = firstID
+        }
+        let rows = lines[firstVisible...].enumerated().map { k, r in
+            row(id: firstID + k, range: r, in: full, split: split)
+        }
+        return FittedText(rows: rows, clipped: firstID > 0)
+    }
 
-        var base = colored(dots, Color(white: 0.6))
-        base += colored(shownCommitted, PillPalette.committed)
-        base += colored(shownInterim, PillPalette.interim)
+    private static func resetAnchor() {
+        anchor = 0
+        anchorPrefix = ""
+        linesBeforeAnchor = 0
+    }
 
+    private static func lineRanges(from start: Int, in full: NSString) -> [NSRange] {
+        lineRanges(full.substring(from: start), font: font).map { NSRange(location: $0.location + start, length: $0.length) }
+    }
+
+    private static func row(id: Int, range r: NSRange, in full: NSString, split: Int) -> TranscriptRow {
+        let end = NSMaxRange(r)
+        let cut = min(max(split, r.location), end)
+        let committedPart = full.substring(with: NSRange(location: r.location, length: cut - r.location))
+        let interimPart = full.substring(with: NSRange(location: cut, length: end - cut))
+        var text = colored(committedPart, PillPalette.committed)
+        text += colored(interimPart, PillPalette.interim)
         var sheen: AttributedString?
-        if !shownInterim.trimmingCharacters(in: .whitespaces).isEmpty {
-            var s = colored(dots + shownCommitted, .clear)
-            s += colored(shownInterim, Color(white: 0.95))
+        if !interimPart.trimmingCharacters(in: .whitespaces).isEmpty {
+            var s = colored(committedPart, .clear)
+            s += colored(interimPart, Color(white: 0.95))
             sheen = s
         }
-        let lines = min(lineCount(dots + shownCommitted + shownInterim), maxLines)
-        return FittedText(base: base, sheen: sheen, lines: lines)
+        return TranscriptRow(id: id, text: text, sheen: sheen)
+    }
+
+    /// The character range of each line when `s` is wrapped to the column.
+    private static func lineRanges(_ s: String, font: NSFont) -> [NSRange] {
+        guard !s.isEmpty else { return [] }
+        let lm = layout
+        storage.setAttributedString(NSAttributedString(string: s, attributes: [.font: font, .paragraphStyle: paragraph]))
+        var ranges: [NSRange] = []
+        var glyph = 0
+        while glyph < lm.numberOfGlyphs {
+            var glyphs = NSRange(location: 0, length: 0)
+            _ = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs)
+            ranges.append(lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+            glyph = max(NSMaxRange(glyphs), glyph + 1)
+        }
+        return ranges
     }
 
     private static func colored(_ s: String, _ color: Color) -> AttributedString {
@@ -512,49 +624,6 @@ private enum TranscriptFitter {
 
     private static func clean(_ s: String) -> String {
         String(s.map { $0.isNewline || $0 == "\t" ? " " : $0 })
-    }
-
-    /// The first character to show. 0 means everything fits.
-    private static func visibleStart(_ chars: [Character]) -> Int {
-        if lineCount(String(chars)) <= maxLines { return 0 }
-        // Two lines hold far fewer than 400 characters; never look further back.
-        let floor = max(1, chars.count - 400)
-        let words = (floor..<chars.count).filter { chars[$0 - 1].isWhitespace && !chars[$0].isWhitespace }
-        if let k = firstFitting(words, chars) { return k }
-        // One enormous "word" (a URL, or a language without spaces): cut anywhere.
-        return firstFitting(Array(floor..<chars.count), chars) ?? max(chars.count - 1, 0)
-    }
-
-    /// Binary search for the smallest start whose tail fits (fewer lines as more is dropped).
-    private static func firstFitting(_ candidates: [Int], _ chars: [Character]) -> Int? {
-        guard let lastCandidate = candidates.last, fits(lastCandidate, chars) else { return nil }
-        var lo = 0, hi = candidates.count - 1
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if fits(candidates[mid], chars) { hi = mid } else { lo = mid + 1 }
-        }
-        return candidates[lo]
-    }
-
-    private static func fits(_ start: Int, _ chars: [Character]) -> Bool {
-        lineCount("\u{2026}" + String(chars[start...])) <= maxLines
-    }
-
-    static func lineCount(_ s: String) -> Int {
-        guard !s.isEmpty else { return 1 }
-        let lm = layout
-        storage.setAttributedString(NSAttributedString(string: s, attributes: [.font: font]))
-        let glyphs = lm.numberOfGlyphs
-        var lines = 0
-        var index = 0
-        while index < glyphs {
-            var range = NSRange(location: 0, length: 0)
-            _ = lm.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
-            lines += 1
-            index = max(NSMaxRange(range), index + 1)
-            if lines > maxLines { break }
-        }
-        return max(lines, 1)
     }
 }
 
