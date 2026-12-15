@@ -52,3 +52,7 @@ Regenerate the app icon (Sound Lotus): `swift tools/make-icon.swift`
 Logs: `~/Library/Logs/Vaani.log` (no tokens, no dictated text).
 
 Extra vocabulary for Claude: `defaults write com.vaani.dictation keyterms -array Vaani Kubernetes`
+
+## License
+
+MIT. See [LICENSE](LICENSE).
