@@ -293,6 +293,7 @@ final class DictationController {
             panel.dismiss()
             return
         }
+        History.add(clean)
         TextInserter.insertWhenKeysReleased(clean, pressEnter: pressEnter)
 
         // Brief success state (check mark), then hide. A new dictation in between takes over.

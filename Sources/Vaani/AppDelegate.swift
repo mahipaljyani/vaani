@@ -100,6 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        let recent = NSMenuItem(title: "Recent Dictations", action: nil, keyEquivalent: "")
+        recent.submenu = recentMenu()
+        menu.addItem(recent)
+
+        menu.addItem(.separator())
         menu.addItem(label("Transcription"))
         for choice in EngineChoice.allCases {
             let item = action(choice.title, #selector(pickEngine(_:)))
@@ -126,9 +131,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = action("Open at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
-        menu.addItem(action("Show Log", #selector(showLog)))
         menu.addItem(.separator())
         menu.addItem(action("Quit Vaani", #selector(quit), key: "q"))
+    }
+
+    /// The last 25 dictations, newest first. Clicking one pastes it where you're typing (no Return).
+    private func recentMenu() -> NSMenu {
+        let sub = NSMenu()
+        let items = History.items
+        if items.isEmpty { sub.addItem(label("Nothing yet")) }
+        for text in items {
+            let item = action(History.title(text), #selector(pasteRecent(_:)))
+            item.representedObject = text
+            item.toolTip = text.count > 600 ? String(text.prefix(600)) + "\u{2026}" : text
+            sub.addItem(item)
+        }
+        if !items.isEmpty {
+            sub.addItem(.separator())
+            sub.addItem(action("Clear Menu", #selector(clearRecent)))
+        }
+        return sub
     }
 
     private func label(_ title: String) -> NSMenuItem {
@@ -183,7 +205,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
     }
 
-    @objc private func showLog() { NSWorkspace.shared.open(Log.url) }
+    @objc private func pasteRecent(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        // Let the menu close and focus settle back on the text box first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            TextInserter.insertWhenKeysReleased(text, pressEnter: false)
+        }
+    }
+
+    @objc private func clearRecent() { History.clear() }
 
     @objc private func quit() { NSApp.terminate(nil) }
 }
