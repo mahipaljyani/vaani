@@ -88,6 +88,7 @@ private struct PillSnapshot: Equatable {
     var engine: String
     var error: String?
     var enterOnRelease: Bool
+    var pastes: Bool
     var succeeded: Bool
     var sentWithReturn: Bool
     var copied: Bool
@@ -100,6 +101,7 @@ private struct PillSnapshot: Equatable {
         engine = m.engine
         error = m.error
         enterOnRelease = m.enterOnRelease
+        pastes = m.pastes
         succeeded = m.succeeded
         sentWithReturn = m.sentWithReturn
         copied = m.copied
@@ -194,7 +196,8 @@ private struct PillCard: View {
             WaveBadge(tone: tone, motion: motion, reduceMotion: reduceMotion)
             VStack(alignment: .leading, spacing: 5) {
                 PillHeader(title: title, isError: tone == .error, engine: snap.engine,
-                           showHints: tone == .live, mode: snap.mode, enterOnRelease: snap.enterOnRelease)
+                           showHints: tone == .live, mode: snap.mode,
+                           releaseHint: snap.enterOnRelease ? "release to send" : (snap.pastes ? "release to insert" : "release to copy"))
                     .equatable()
                 TranscriptView(content: transcript, reduceMotion: reduceMotion)
                     .equatable()
@@ -219,9 +222,9 @@ private struct PillHeader: View, Equatable {
     let engine: String
     let showHints: Bool
     let mode: DictationModel.Mode
-    let enterOnRelease: Bool
+    let releaseHint: String
 
-    private var hintKey: String { showHints ? "\(mode)-\(enterOnRelease)" : "none" }
+    private var hintKey: String { showHints ? "\(mode)-\(releaseHint)" : "none" }
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -257,7 +260,7 @@ private struct PillHeader: View, Equatable {
             case .toggle:
                 HintGroup(key: "\u{2303}\u{2325}", label: "done")
             case .hold:
-                Text(enterOnRelease ? "release to send" : "release to insert")
+                Text(releaseHint)
                     .font(.system(size: 12))
                     .foregroundColor(PillPalette.hint)
             }

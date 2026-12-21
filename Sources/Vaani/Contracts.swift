@@ -37,10 +37,13 @@ final class DictationModel: ObservableObject {
     @Published var error: String?
     /// Whether releasing a hold will press Return (pill says "release to send" vs "release to insert").
     @Published var enterOnRelease = true
-    /// Set right after the text was pasted; the pill shows a brief success state (~0.5 s), then hides.
+    /// Whether Vaani pastes the text itself. If not, it's copied (pill says "release to copy").
+    @Published var pastes = true
+    /// Set right after the text was pasted or copied; the pill shows a brief success state (~0.5 s), then hides.
     @Published var succeeded = false
     /// With `succeeded`: true if Return was pressed too ("Sent"), false if only pasted ("Inserted").
     @Published var sentWithReturn = false
-    /// With `succeeded`: you switched apps while it was finishing, so the text was copied, not pasted.
+    /// With `succeeded`: the text was copied, not pasted (Paste for Me is off or not allowed, or you switched apps
+    /// while it was finishing).
     @Published var copied = false
 }

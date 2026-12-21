@@ -87,6 +87,14 @@ enum PreviewRenderer {
                 $0.phase = .idle; $0.succeeded = true; $0.sentWithReturn = false; $0.engine = "On-device"
                 $0.committed = "Remind me to call the bank at nine"
             }),
+            Sample(label: "hold \u{00B7} release to copy", model: model {
+                $0.mode = .hold; $0.enterOnRelease = false; $0.pastes = false
+                $0.committed = "Remind me to call the bank"; $0.level = 0.03
+            }),
+            Sample(label: "success \u{00B7} Copied", model: model {
+                $0.phase = .idle; $0.succeeded = true; $0.copied = true
+                $0.committed = "Remind me to call the bank at nine"
+            }),
             Sample(label: "error", model: model {
                 $0.phase = .idle
                 $0.error = "Microphone isn\u{2019}t available. Allow it in System Settings \u{2192} Privacy \u{2192} Microphone."

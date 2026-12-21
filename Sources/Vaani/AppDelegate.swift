@@ -39,10 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         rebuildMenu()
 
-        // Ask for everything up front, so all the prompts come together on first launch.
+        // Ask up front, so the prompts come together on first launch. Pasting is asked for only if you turn it on.
         AVCaptureDevice.requestAccess(for: .audio) { granted in Log.info("microphone access: \(granted)") }
         AppleTranscriber.authorize { ok in Log.info("speech recognition access: \(ok)") }
-        startHotkeys(prompt: true)
+        Settings.shared.chooseAutoPasteOnce(alreadyAllowed: TextInserter.allowed)
+        hotkeys.start()
+        waitForPastePermission()
         ClaudeStandby.shared.start()
         Log.info("Vaani started")
     }
@@ -62,22 +64,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: Accessibility + hotkey
+    // MARK: Paste for Me
 
-    private func startHotkeys(prompt: Bool) {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
-        if AXIsProcessTrustedWithOptions(options), hotkeys.start() {
-            trustTimer?.invalidate()
-            trustTimer = nil
-            rebuildMenu()
-            return
-        }
-        if trustTimer == nil {
-            trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                self?.startHotkeys(prompt: false)
-            }
-        }
+    /// Paste for Me is on but not allowed yet: notice when it is.
+    private func waitForPastePermission() {
+        trustTimer?.invalidate()
+        trustTimer = nil
         rebuildMenu()
+        guard Settings.shared.autoPaste, !TextInserter.allowed else { return }
+        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self, TextInserter.allowed else { return }
+            timer.invalidate()
+            self.trustTimer = nil
+            Log.info("pasting allowed")
+            self.hotkeys.start()
+            self.rebuildMenu()
+        }
     }
 
     // MARK: Menu
@@ -90,10 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = Settings.shared
 
         menu.addItem(label("Tap ⌃⌥ to dictate · hold to talk · esc cancels"))
-        if hotkeys.isRunning {
-            menu.addItem(label("Ready"))
+        if settings.autoPaste && !TextInserter.allowed {
+            menu.addItem(action("Allow Vaani to Paste\u{2026}", #selector(openPastePermission)))
         } else {
-            menu.addItem(action("Allow Accessibility so ⌃⌥ works…", #selector(openAccessibility)))
+            menu.addItem(label(settings.autoPaste ? "Ready" : "Ready \u{00B7} copies your words, you press \u{2318}V"))
         }
         if AVCaptureDevice.authorizationStatus(for: .audio) == .denied {
             menu.addItem(action("Allow Microphone…", #selector(openMicrophone)))
@@ -126,8 +128,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        let paste = action("Paste for Me", #selector(togglePaste))
+        paste.state = settings.autoPaste ? .on : .off
+        paste.toolTip = "Vaani presses \u{2318}V for you. macOS asks you to allow it to control other apps."
+        menu.addItem(paste)
         let enter = action("Press Return when a hold ends", #selector(toggleEnter))
-        enter.state = settings.enterAfterHold ? .on : .off
+        enter.state = settings.autoPaste && settings.enterAfterHold ? .on : .off
+        enter.indentationLevel = 1
+        if !settings.autoPaste { enter.action = nil }   // greyed out: it needs Paste for Me
         menu.addItem(enter)
         let login = action("Open at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -136,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(action("Quit Vaani", #selector(quit), key: "q"))
     }
 
-    /// The last 25 dictations, newest first. Clicking one pastes it where you're typing (no Return).
+    /// The last 25 dictations, newest first. Clicking one pastes it where you're typing (no Return), or copies it.
     private func recentMenu() -> NSMenu {
         let sub = NSMenu()
         let items = History.items
@@ -182,6 +190,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func togglePaste() {
+        Settings.shared.autoPaste.toggle()
+        Log.info("paste for me: \(Settings.shared.autoPaste)")
+        if Settings.shared.autoPaste && !TextInserter.allowed { TextInserter.requestPermission() }
+        waitForPastePermission()
+    }
+
     @objc private func toggleEnter() { Settings.shared.enterAfterHold.toggle() }
 
     @objc private func toggleLogin() {
@@ -196,9 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+    @objc private func openPastePermission() {
+        TextInserter.requestPermission()
+        // Since macOS 27.3 this link opens System & App Protection Override.
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
@@ -210,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let text = sender.representedObject as? String else { return }
         // Let the menu close and focus settle back on the text box first.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            TextInserter.insertWhenKeysReleased(text, pressEnter: false)
+            self.controller.reuse(text)
         }
     }
 

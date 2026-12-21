@@ -31,7 +31,16 @@ final class Settings {
         get { EngineChoice(rawValue: d.string(forKey: "engine") ?? "") ?? .auto }
         set { d.set(newValue.rawValue, forKey: "engine") }
     }
-    /// Hold-to-talk: press Return after pasting.
+    /// Press ⌘V for you. Needs a permission, so it's off until you turn it on (menu: Paste for Me).
+    var autoPaste: Bool {
+        get { d.bool(forKey: "autoPaste") }
+        set { d.set(newValue, forKey: "autoPaste") }
+    }
+    /// Vaani 1.0 always pasted. Whoever had already allowed that keeps it; everyone else starts with it off.
+    func chooseAutoPasteOnce(alreadyAllowed: Bool) {
+        if d.object(forKey: "autoPaste") == nil { autoPaste = alreadyAllowed }
+    }
+    /// Hold-to-talk: press Return after pasting. Only when Vaani does the pasting.
     var enterAfterHold: Bool {
         get { d.object(forKey: "enterAfterHold") as? Bool ?? true }
         set { d.set(newValue, forKey: "enterAfterHold") }

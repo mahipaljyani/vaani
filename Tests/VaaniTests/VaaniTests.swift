@@ -34,6 +34,86 @@ final class VaaniTests: XCTestCase {
         XCTAssertLessThanOrEqual(History.title(String(repeating: "word ", count: 40)).count, 60)
     }
 
+    // MARK: Ctrl+Option
+
+    private func recordingMonitor() -> (HotkeyMonitor, seen: () -> [String], hold: (Set<CGKeyCode>) -> Void) {
+        let monitor = HotkeyMonitor()
+        var log: [String] = [], keys: Set<CGKeyCode> = []
+        monitor.keysDown = { keys }
+        monitor.onComboDown = { log.append("down") }
+        monitor.onComboInterrupted = { log.append("interrupted") }
+        monitor.onComboUp = { held, interrupted in log.append(String(format: "up %.2f %@", held, interrupted ? "shortcut" : "alone")) }
+        return (monitor, { log }, { keys = $0 })
+    }
+
+    func testComboReportsHowLongItWasHeldFromEventTimes() {
+        let (monitor, seen, _) = recordingMonitor()
+        monitor.flagsChanged([.control], at: 10)
+        monitor.flagsChanged([.control, .option], at: 10.1)
+        monitor.flagsChanged([.option], at: 10.35)
+        monitor.flagsChanged([], at: 10.4)
+        XCTAssertEqual(seen(), ["down", "up 0.25 alone"])
+    }
+
+    func testAnotherKeyOrModifierMakesItAShortcut() {
+        let (monitor, seen, hold) = recordingMonitor()
+        monitor.flagsChanged([.control, .option], at: 1)
+        hold([123])
+        monitor.checkForOtherKeys()
+        hold([])
+        monitor.checkForOtherKeys()
+        hold([124])
+        monitor.checkForOtherKeys()
+        hold([])
+        monitor.flagsChanged([], at: 2)
+        monitor.flagsChanged([.control, .option], at: 3)
+        monitor.flagsChanged([.control, .option, .shift], at: 3.1)
+        monitor.flagsChanged([], at: 4)
+        XCTAssertEqual(seen(), ["down", "interrupted", "up 1.00 shortcut", "down", "interrupted", "up 1.00 shortcut"])
+    }
+
+    func testAKeyPressedJustBeforeReleaseStillCounts() {
+        let (monitor, seen, hold) = recordingMonitor()
+        monitor.flagsChanged([.control, .option], at: 1)
+        hold([49])
+        monitor.flagsChanged([], at: 1.1)
+        XCTAssertEqual(seen(), ["down", "interrupted", "up 0.10 shortcut"])
+    }
+
+    func testAKeyStillDownFromTypingIsNotAShortcutUnlessPressedAgain() {
+        let (monitor, seen, hold) = recordingMonitor()
+        hold([0])
+        monitor.flagsChanged([.control, .option], at: 1)
+        monitor.checkForOtherKeys()
+        hold([])
+        monitor.checkForOtherKeys()
+        XCTAssertEqual(seen(), ["down"])
+        hold([0])
+        monitor.checkForOtherKeys()
+        XCTAssertEqual(seen(), ["down", "interrupted"])
+    }
+
+    func testShiftOrCommandHeldFirstNeverStarts() {
+        let (monitor, seen, _) = recordingMonitor()
+        monitor.flagsChanged([.command, .control, .option], at: 1)
+        monitor.flagsChanged([], at: 2)
+        XCTAssertEqual(seen(), [])
+    }
+
+    // MARK: Paste for Me
+
+    func testPasteForMeStartsOffUnlessItWasAlreadyAllowed() {
+        let d = UserDefaults.standard, before = d.object(forKey: "autoPaste")
+        defer { d.set(before, forKey: "autoPaste") }
+        for allowed in [true, false] {
+            d.removeObject(forKey: "autoPaste")
+            Settings.shared.chooseAutoPasteOnce(alreadyAllowed: allowed)
+            XCTAssertEqual(Settings.shared.autoPaste, allowed)
+            Settings.shared.chooseAutoPasteOnce(alreadyAllowed: !allowed)
+            XCTAssertEqual(Settings.shared.autoPaste, allowed, "decided once")
+        }
+    }
+
     // MARK: Log
 
     func testLogTrimKeepsTheLastLines() throws {

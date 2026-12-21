@@ -1,10 +1,11 @@
 import AppKit
 
-/// Runs one dictation at a time: hotkey → mic → engine (Claude, or Apple on-device) → paste.
+/// Runs one dictation at a time: hotkey → mic → engine (Claude, or Apple on-device) → paste (or copy).
 ///
 /// Ctrl+Option:
 /// - tap (released within 0.35 s): keeps listening; tap again to stop and paste for review.
 /// - hold: listens while held; release pastes and (by default) presses Return.
+/// - Without "Paste for Me", both copy the text instead and never press Return.
 /// - Esc cancels. Ctrl+Option+another key is treated as a shortcut and cancels silently.
 final class DictationController {
     let model = DictationModel()
@@ -58,7 +59,7 @@ final class DictationController {
                 mode = .hold
                 model.mode = .hold
                 confirm(session)
-                finish(pressEnter: Settings.shared.enterAfterHold)
+                finish(pressEnter: model.enterOnRelease)
             } else {
                 mode = .toggle
                 model.mode = .toggle
@@ -110,7 +111,8 @@ final class DictationController {
         model.succeeded = false
         model.sentWithReturn = false
         model.copied = false
-        model.enterOnRelease = Settings.shared.enterAfterHold
+        model.pastes = Settings.shared.autoPaste && TextInserter.allowed
+        model.enterOnRelease = model.pastes && Settings.shared.enterAfterHold
         model.engine = Settings.shared.engine == .apple ? "On-device" : "Claude"
 
         audio.onChunk = { [weak self] data in self?.handleAudio(data, s) }
@@ -354,22 +356,41 @@ final class DictationController {
         // clipboard instead and say so.
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let moved = stopApp != nil && front != stopApp
-        if moved {
-            Log.info("focus moved to another app while finishing; copied instead of pasting")
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(clean, forType: .string)
-        } else {
+        if moved { Log.info("focus moved to another app while finishing; copied instead of pasting") }
+        let pasted = !moved && Settings.shared.autoPaste && TextInserter.canPaste(into: front)
+        if pasted {
             TextInserter.insertWhenKeysReleased(clean, pressEnter: pressEnter)
+        } else {
+            TextInserter.copy(clean)
         }
+        showSuccess(clean, pasted: pasted, sent: pasted && pressEnter)
+    }
 
-        // Brief success state (check mark), then hide. A new dictation in between takes over.
-        model.committed = clean
+    /// Recent Dictations: paste it where you're typing, or copy it and say so.
+    func reuse(_ text: String) {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if Settings.shared.autoPaste, TextInserter.canPaste(into: front) {
+            TextInserter.insertWhenKeysReleased(text, pressEnter: false)
+            return
+        }
+        TextInserter.copy(text)
+        guard !active else { return }
+        session += 1
+        model.error = nil
+        showSuccess(text, pasted: false, sent: false)
+        showNow()
+    }
+
+    /// Brief success state (check mark), then hide. A new dictation in between takes over.
+    private func showSuccess(_ text: String, pasted: Bool, sent: Bool) {
+        let s = session
+        model.committed = text
         model.interim = ""
-        model.sentWithReturn = pressEnter && !moved
-        model.copied = moved
+        model.sentWithReturn = sent
+        model.copied = !pasted
         model.succeeded = true
         model.phase = .idle
-        DispatchQueue.main.asyncAfter(deadline: .now() + (moved ? 2.2 : 0.55)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (pasted ? 0.55 : 2.2)) { [weak self] in
             guard let self, self.session == s, !self.active else { return }
             self.panel.dismiss()
         }
@@ -390,7 +411,7 @@ final class DictationController {
         Log.info("dictation cancelled")
     }
 
-    /// Engine failure: paste whatever was heard (without Return), then show the error.
+    /// Engine failure: paste (or copy) whatever was heard, without Return, then show the error.
     private func fail(_ message: String) {
         let text = currentText
         if active, !text.isEmpty { complete(text, pressEnter: false, session) }

@@ -2,7 +2,40 @@ import AppKit
 import Carbon.HIToolbox
 
 /// Puts text into whatever text field has focus, by pasting it, then gives the clipboard back.
+///
+/// Pressing ⌘V in another app is the one thing Vaani needs permission for: Accessibility, called "System & App
+/// Protection Override" since macOS 27.3. Without it, dictations are copied and you press ⌘V.
 enum TextInserter {
+    static var allowed: Bool { AXIsProcessTrusted() }
+
+    /// Asks macOS to list Vaani in that setting.
+    static func requestPermission() {
+        if #available(macOS 27.3, *) {
+            // Accessibility is now for assistive apps only; asking to post keys is what gets an app listed.
+            _ = CGRequestPostEventAccess()
+        } else {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        }
+    }
+
+    /// Whether a ⌘V would reach this app. Since macOS 27.3 the permission can cover only some apps: Vaani then
+    /// still counts as trusted, but keys sent to the others are dropped without an error.
+    static func canPaste(into pid: pid_t?) -> Bool {
+        guard allowed else { return false }
+        guard #available(macOS 27.3, *), let pid else { return true }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role) != .apiDisabled
+    }
+
+    /// Leaves the text on the clipboard for you to paste.
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     /// Waits (up to ~1.5 s) until Ctrl/Option are physically released so they don't mix into Cmd+V.
     static func insertWhenKeysReleased(_ text: String, pressEnter: Bool, tries: Int = 0) {
         let flags = CGEventSource.flagsState(.combinedSessionState)

@@ -2,25 +2,40 @@
 
 A tiny macOS menu-bar dictation app. Speak into any text box in any app.
 
+It doesn't ask to control your Mac: your words are copied and you press ⌘V. Or turn on **Paste for Me** and Vaani does it.
+
 | Ctrl+Option | What happens |
 |---|---|
-| **Tap** | Starts listening. Tap again to stop: the text is pasted for you to review, nothing is sent. |
-| **Hold** | Listens while held. Release: the text is pasted and Return is pressed (turn that off in the menu). |
-| **Esc** | Cancels. Nothing is pasted. |
+| **Tap** | Starts listening. Tap again to stop: the text is copied, or pasted for you to review. Nothing is sent. |
+| **Hold** | Listens while held. Release: the text is copied. With Paste for Me it's pasted and Return is pressed (turn that off in the menu). |
+| **Esc** | Cancels. Nothing is copied or pasted. |
 
 Ctrl+Option with another key, Shift/Cmd, a click or a scroll is treated as a shortcut: nothing is sent anywhere.
-If you switch to another app while the text is finishing, it's copied instead of pasted (press ⌘V), so it never lands,
+With Paste for Me, if you switch to another app while the text is finishing, it's copied instead of pasted (press ⌘V), so it never lands,
 or presses Return, somewhere you didn't mean. A tap that's never tapped again stops by itself after 10 minutes.
 
 A floating pill at the bottom of the screen shows the live transcript, up to four lines. Lines stay put once written;
 when a fifth starts, the text scrolls up a line, like a paragraph being typed. The pill never takes focus from the app
 you're typing in.
 
-**Recent Dictations** in the menu lists your last 25. Click one to paste it where you're typing again (no Return).
+**Recent Dictations** in the menu lists your last 25. Click one to use it again: pasted where you're typing (no Return), or copied.
 They are kept on this Mac only (in Vaani's preferences, never in the log); **Clear Menu** erases them.
 
 **My Words** in the menu is a list of names and terms Vaani should listen for, one per line, so "Vaani" doesn't come out
 as "Vani". The list is sent to Claude with your dictation, and used by the on-device recognizer too.
+
+## Permissions
+
+| macOS asks for | Why |
+|---|---|
+| **Microphone** | To hear you. |
+| **Speech Recognition** | For the on-device fallback. |
+| **Accessibility** (called **System & App Protection Override** since macOS 27.3) | Only if you turn on **Paste for Me**. |
+
+macOS has no permission just for pasting: an app that presses ⌘V in another app has to be allowed to control it, which
+is why that screen sounds so broad. Vaani uses it to press ⌘V and Return, nothing else. Leave Paste for Me off and Vaani
+never asks for it: the ⌃⌥ and Esc keys work without it. If you allow only some apps, Vaani pastes in those and copies
+everywhere else. Coming from Vaani 1.0 with Accessibility already allowed, Paste for Me starts on.
 
 ## Transcription
 
@@ -41,8 +56,9 @@ Turn it off or limit it to 15 minutes after use in the menu. Audio goes out in 4
 
 **Quick mic, free keyboard:** between dictations Vaani keeps the audio engine built but stopped, so the mic starts
 sooner while staying off (no orange dot until you press; Bluetooth inputs get a fresh engine each time). The mic
-starts and stops off the main thread, and the Ctrl+Option watcher runs on its own thread and times taps from the key
-events themselves, so your keystrokes never wait on Vaani and a quick tap is never mistaken for a hold.
+starts and stops off the main thread. Vaani only gets copies of modifier-key events and times taps from the events
+themselves, so your keystrokes never wait on it and a quick tap is never mistaken for a hold. It doesn't read what you
+type: only while ⌃⌥ is down does it check whether another key is down too, to tell a shortcut from a dictation.
 
 Caveats: the Claude endpoint is internal and undocumented, so a Claude Code update can change it. It uses your
 Claude subscription sign-in outside Claude Code. When the sign-in is about to expire, Vaani asks Claude Code itself
@@ -60,8 +76,7 @@ It's signed and notarized by Apple.
 ./build.sh install     # builds, signs, copies to ~/Applications/Vaani.app and starts it
 ```
 
-First launch asks for **Microphone**, **Accessibility** (needed for the ⌃⌥ hotkey and for pasting) and
-**Speech Recognition** (for the on-device fallback).
+First launch asks for **Microphone** and **Speech Recognition** (see [Permissions](#permissions)).
 
 Vaani is built to stay tiny: the app is under 1 MB (Apple silicon, macOS 14 or later), with no dependencies.
 
@@ -70,7 +85,7 @@ Vaani is built to stay tiny: the app is under 1 MB (Apple silicon, macOS 14 or l
 
 ## Testing
 
-`swift test` covers the four-line transcript, My Words, Recent Dictations and log trimming. Without a microphone:
+`swift test` covers the ⌃⌥ shortcut, the four-line transcript, My Words, Recent Dictations and log trimming. Without a microphone:
 
 ```bash
 say -o /tmp/t.aiff "Hello from Vaani"
